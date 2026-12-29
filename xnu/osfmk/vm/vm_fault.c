@@ -2329,6 +2329,23 @@ vm_fault_enter(vm_page_t m,
 	lck_mtx_assert(&vm_page_queue_lock, LCK_MTX_ASSERT_NOTOWNED);
 #endif /* DEBUG */
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_vfe_reports;
+
+		if ((pmap != kernel_pmap || (unsigned)vaddr < 0x100000) &&
+		    dempsey_vfe_reports < 4) {
+			dempsey_vfe_reports++;
+			kprintf("Dempsey: vfe in va=%x pm=%p k=%d m=%p phys=%x tof=%d prot=%x ft=%x pmapped=%d tainted=%d val=%d\n",
+			        (unsigned)vaddr, pmap, (pmap == kernel_pmap), m,
+			        (unsigned)m->phys_page, (unsigned)*type_of_fault,
+			        (unsigned)prot, (unsigned)fault_type,
+			        (int)m->pmapped, (int)m->cs_tainted,
+			        (int)m->cs_validated);
+		}
+	}
+#endif
+
 	if (m->phys_page == vm_page_guard_addr) {
 		assert(m->fictitious);
 		return KERN_SUCCESS;
@@ -2559,11 +2576,37 @@ vm_fault_enter(vm_page_t m,
 			}
 		}
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+		{
+			static int dempsey_vfe2_reports;
+
+			if ((pmap != kernel_pmap || (unsigned)vaddr < 0x100000) &&
+			    dempsey_vfe2_reports < 4) {
+				dempsey_vfe2_reports++;
+				kprintf("Dempsey: vfe pre-enter va=%x kr=%d slid=%d pmapped=%d prot=%x\n",
+				        (unsigned)vaddr, kr, (int)m->slid,
+				        (int)m->pmapped, (unsigned)prot);
+			}
+		}
+#endif
 		/* Prevent a deadlock by not
 		 * holding the object lock if we need to wait for a page in
 		 * pmap_enter() - <rdar://problem/7138958> */
 		PMAP_ENTER_OPTIONS(pmap, vaddr, m, prot, fault_type, 0,
 				  wired, PMAP_OPTIONS_NOWAIT, pe_result);
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+		{
+			static int dempsey_vfe3_reports;
+
+			if ((pmap != kernel_pmap || (unsigned)vaddr < 0x100000) &&
+			    dempsey_vfe3_reports < 4) {
+				dempsey_vfe3_reports++;
+				kprintf("Dempsey: vfe post-enter va=%x pe=%d kr=%d\n",
+				        (unsigned)vaddr, pe_result, kr);
+			}
+		}
+#endif
 
 		if(pe_result == KERN_RESOURCE_SHORTAGE) {
 
@@ -2608,6 +2651,18 @@ vm_fault_enter(vm_page_t m,
 	}
 
 after_the_pmap_enter:
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_vfe4_reports;
+
+		if ((pmap != kernel_pmap || (unsigned)vaddr < 0x100000) &&
+		    dempsey_vfe4_reports < 4) {
+			dempsey_vfe4_reports++;
+			kprintf("Dempsey: vfe after va=%x kr=%d\n",
+			        (unsigned)vaddr, kr);
+		}
+	}
+#endif
 	/*
 	 * Hold queues lock to manipulate
 	 * the page queues.  Change wiring

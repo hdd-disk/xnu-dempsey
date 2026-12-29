@@ -48,7 +48,7 @@
 .globl _OSCompareAndSwap64
 _OSCompareAndSwap64:
     ldr     r12, [sp]
-    stmfd   sp!,{r4,r5,lr}
+    stmdb   sp!,{r4,r5,lr}
 _loop:
     /* ldrexd  r4, [r12] */
 #ifdef NO_EXCLUSIVES
@@ -71,12 +71,12 @@ _loop:
     bne     _loop
     mov     r0, #1
 ret:
-    ldmfd   sp!,{r4,r5,pc}
+    ldmia   sp!,{r4,r5,pc}
 
 .align 4
 .globl _OSAddAtomic64
 _OSAddAtomic64:
-    stmfd   sp!, {r4-r9,lr}
+    stmdb   sp!, {r4-r9,lr}
 loop:
 #ifdef NO_EXCLUSIVES
     ldrd    r4, [r2]
@@ -95,7 +95,7 @@ loop:
     bne     loop
     mov     r0, r4
     mov     r1, r5
-    ldmfd   sp!, {r4-r9,pc}
+    ldmia   sp!, {r4-r9,pc}
 
 #ifndef _ARM_ARCH_6
 .code 16
@@ -104,9 +104,9 @@ loop:
 .align 4
 .globl _OSCompareAndSwapPtr
 _OSCompareAndSwapPtr:
-    stmfd   sp!,{r7,lr}
+    stmdb   sp!,{r7,lr}
     blx     _hw_compare_and_store
-    ldmfd   sp!,{r7,lr}
+    ldmia   sp!,{r7,lr}
     bx      lr
 
 #ifndef _ARM_ARCH_6
@@ -115,7 +115,7 @@ _OSCompareAndSwapPtr:
 #endif
 .globl _OSAddAtomicLong
 _OSAddAtomicLong:
-    stmfd   sp!,{r7,lr}
+    stmdb   sp!,{r7,lr}
     blx     _OSAddAtomic
-    ldmfd   sp!,{r7,lr}
+    ldmia   sp!,{r7,lr}
     bx      lr

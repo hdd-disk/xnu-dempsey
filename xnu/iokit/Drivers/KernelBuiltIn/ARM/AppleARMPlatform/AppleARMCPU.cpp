@@ -11,6 +11,23 @@
 #define super IOCPU
 OSDefineMetaClassAndStructors(AppleARMCPU, IOCPU);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+extern "C" int gDempseyARMCPUctorRan = 0;
+
+extern "C" OSObject *dempsey_alloc_AppleARMCPU(void)
+{
+    return new AppleARMCPU;
+}
+static int _dempsey_armcpu_ctor_marker __attribute__((used)) = (gDempseyARMCPUctorRan = 1, 0);
+static const OSMetaClass * const _dempsey_keep_AppleARMCPU __attribute__((used)) = AppleARMCPU::metaClass;
+__attribute__((constructor, used))
+static void _dempsey_force_AppleARMCPU_ctors(void) {
+    (void)_dempsey_armcpu_ctor_marker;
+    (void)_dempsey_keep_AppleARMCPU;
+    (void)AppleARMCPU::metaClass;
+}
+#endif
+
 bool AppleARMCPU::init(OSDictionary * propTable)
 {
     if (!super::init(propTable)) {
@@ -52,7 +69,6 @@ bool AppleARMCPU::start(IOService * provider)
 
 #ifndef BOARD_CONFIG_QSD8250_LEO
     initCPU(true);
-    registerService();
 #endif
 
 
@@ -81,7 +97,10 @@ bool AppleARMCPU::start(IOService * provider)
     kern_return_t result = ml_processor_register(&info, &machProcessor, &ipi_handler);
     assert(result == KERN_SUCCESS);
     IOLog("AppleARMCPU::start: registered processor with Mach subsystem.\n");
-    processor_start(machProcessor);  
+    result = processor_start(machProcessor);  
+    IOLog("AppleARMCPU::start: processor_start returned %d\n", result);
+    registerService();
+    IOLog("AppleARMCPU::start: registerService done\n");
 #endif
   
 

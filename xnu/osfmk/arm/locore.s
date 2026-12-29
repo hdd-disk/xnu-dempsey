@@ -50,9 +50,38 @@
  */
 
 EnterARM(_start)
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    /* The very first instruction: the kernel is running. The panel says
+     * how far it got: green band at the top here, cyan band under it when
+     * the memory management unit is up. The bands are 192 rows thick, a
+     * twentieth of the panel each, so that they are unmissable. The memory
+     * management unit is still off, so this goes to the physical address of
+     * the panel buffer. */
+    ldr     r7, =0x03200000
+    ldr     r8, =0xFF00FF00
+    ldr     r9, =138240
+dempsey_mark_enter:
+    str     r8, [r7], #4
+    subs    r9, r9, #1
+    bne     dempsey_mark_enter
+#endif
+
     /* First, disable interrupts so that the BL doesn't get any. */
     LOAD_ADDR(lr, arm_init)
     cpsid   if
+
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    /* The memory management unit is up: paint the next band cyan. */
+    /* Color bands disabled - using full text console instead */
+    /* ldr     r7, =0x03287000
+    ldr     r8, =0xFF00FFFF
+    ldr     r9, =138240
+dempsey_mark:
+    str     r8, [r7], #4
+    subs    r9, r9, #1
+    bne     dempsey_mark */
+    nop
+#endif
 
     /* If MMU is initialized, go the quick way. */
     mrc     p15, 0, r4, c1, c0, 0
@@ -140,6 +169,19 @@ map:
     subs    r12, r12, #_1MB
     bne     map
 
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    /* The sections of the memory window are in the table: orange band. */
+    /* Color bands disabled - using full text console instead */
+    /* ldr     r5, =0x0341C000
+    ldr     r6, =0xFFFF8000
+    ldr     r7, =69120
+dempsey_mark_table:
+    str     r6, [r5], #4
+    subs    r7, r7, #1
+    bne     dempsey_mark_table */
+    nop
+#endif
+
 #ifdef BOARD_CONFIG_QSD8250_LEO
     /* Entry-only device identity maps: validated SMI aperture and MDP.
      * Type=section/AP=RW; C/B/TEX=0. No inherited TRE remapping is accepted.
@@ -160,10 +202,82 @@ leo_identity_smi:
     str r2, [r5]
 #endif
 
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    /* Panel buffer identity map: 4MiB starting at the address the boot
+     * arguments name (Video.v_baseAddr, offset 20). The loader may use a
+     * framebuffer of its own, so the address is not a constant here.
+     * Type=section/AP=RW, TEX=0, C=0, B=1 -> device-nGnRE. The early console
+     * writes straight into the buffer the display controller scans out, so
+     * the text is visible without waiting for the VM and without the data
+     * cache holding the pixels back. */
+    ldr     r7, [r0, #20]
+    LoadConstantToReg(0x402, r8)
+    mov r9, #4
+dempsey_identity_fb:
+    add r5, r4, r7, lsr#18
+    orr r2, r7, r8
+    str r2, [r5]
+    add r7, r7, #_1MB
+    subs r9, r9, #1
+    bne dempsey_identity_fb
+#endif
+
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    /* The panel buffer is mapped too: violet band, the last one before the
+     * memory management unit is turned on. */
+    /* Color bands disabled - using full text console instead */
+    /* ldr     r5, =0x0345F800
+    ldr     r6, =0xFF8000FF
+    ldr     r7, =69120
+dempsey_mark_before_mmu:
+    str     r6, [r5], #4
+    subs    r7, r7, #1
+    bne     dempsey_mark_before_mmu */
+    nop
+#endif
+
+    /*
+     * Program the short-descriptor memory attribute configuration before
+     * translation starts.
+     *
+     * The boot firmware hands the kernel over with TEX remap disabled but
+     * PRRR/NMRR cleared, which is not the architectural reset state that the
+     * TEX/C/B decode in every descriptor the kernel writes assumes.  On a
+     * Cortex-A7 the hardware table walk reads through the data cache when
+     * TTBR0 marks the walk cacheable (it does: IRGN=RGN=write-back), so a
+     * mismatch here means the stores that fill in a fresh pmap's translation
+     * tables never reach the line the walker reads: the walk keeps seeing
+     * the invalid descriptor it cached and the same translation fault
+     * repeats forever.  Restore the reset values from ARM DDI0406 so that
+     * the descriptors decode as documented (linear map and page tables both
+     * Outer and Inner Write-Through, no Write-Allocate) and keep TEX remap
+     * disabled.
+     */
+    mrc     p15, 0, r5, c1, c0, 0
+    bic     r5, r5, #(1 << 28)          @ SCTLR.TRE = 0
+    mcr     p15, 0, r5, c1, c0, 0
+    LoadConstantToReg(0x00098AA4, r5)   @ PRRR reset value
+    mcr     p15, 0, r5, c10, c2, 0
+    LoadConstantToReg(0x44E048E0, r5)   @ NMRR reset value
+    mcr     p15, 0, r5, c10, c2, 1
+    isb     sy
+
     /* Start MMU. */
     mrc     p15, 0, r3, c1, c0, 0
     orr     r3, r3, #1
     mcr     p15, 0, r3, c1, c0, 0
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    /* The memory management unit is on: magenta band. */
+    /* Color bands disabled - using full text console instead */
+    /* ldr     r5, =0x0330E000
+    ldr     r6, =0xFFFF00FF
+    ldr     r7, =138240
+dempsey_mark_mmu:
+    str     r6, [r5], #4
+    subs    r7, r7, #1
+    bne     dempsey_mark_mmu */
+    nop
+#endif
 
     /*
      * Hopefully, if we got here, things are looking good and we
@@ -203,7 +317,12 @@ fix_boot_args_hack_for_bootkit:
     mcr     p15, 0, r4, c1, c0, 0
 
     /* Set NS-VBAR to ExceptionVectorsBase */
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    /* DEBUG: our own vectors print the fault on the panel. */
+    ldr     r4, =EXT(dempsey_vectors)
+#else
     LOAD_ADDR(r4, ExceptionVectorsBase)
+#endif
     mcr     p15, 0, r4, c12, c0, 0
 
 #else
@@ -253,6 +372,19 @@ mmu_initialized:
 
     /* Set up initial sp. */
     LOAD_ADDR(sp, intstack_top)
+
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    /* The kernel is about to enter arm_init: yellow band. */
+    /* Color bands disabled - using full text console instead */
+    /* ldr     r5, =0x03395000
+    ldr     r6, =0xFFFFFF00
+    ldr     r7, =138240
+dempsey_mark_to_init:
+    str     r6, [r5], #4
+    subs    r7, r7, #1
+    bne     dempsey_mark_to_init */
+    nop
+#endif
 
     /* Boot to ARM init. */
     bx      lr
@@ -312,6 +444,84 @@ sleep_tramp:
     bx      r2
 
 
+    .ltorg
+/*
+ * Early exception vectors: they put the kind of the fault and the
+ * addresses the processor reports on the panel before the kernel can
+ * print anything. A fault during the early boot would otherwise look
+ * exactly like a hang.
+ */
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    .align  12
+    .globl  EXT(dempsey_vectors)
+LEXT(dempsey_vectors)
+    b       dempsey_fault_other             /* reset */
+    b       dempsey_fault_undef
+    b       dempsey_fault_other             /* supervisor call */
+    b       dempsey_fault_prefetch
+    b       dempsey_fault_data
+    b       dempsey_fault_other             /* interrupt */
+    b       dempsey_fault_other             /* fast interrupt */
+    b       dempsey_fault_other
+
+/*
+ * Save the whole register file of the context that failed before touching
+ * anything: the registers are the best clue to what went wrong.  LR and
+ * SPSR are only meaningful in the mode the exception was taken in, so they
+ * are read before any mode switch.  The stack of that mode may well be the
+ * one that just failed, so use a stack of our own (the stack pointer is
+ * banked per mode, so this does not disturb the failed context).
+ */
+dempsey_fault_undef:
+    ldr     sp, =dempsey_fault_stack_top
+    stmfd   sp!, {r0-r12, lr}
+    mov     r0, #1
+    b       dempsey_fault_saved
+dempsey_fault_prefetch:
+    ldr     sp, =dempsey_fault_stack_top
+    stmfd   sp!, {r0-r12, lr}
+    mov     r0, #2
+    b       dempsey_fault_saved
+dempsey_fault_data:
+    ldr     sp, =dempsey_fault_stack_top
+    stmfd   sp!, {r0-r12, lr}
+    mov     r0, #3
+    b       dempsey_fault_saved
+dempsey_fault_other:
+    ldr     sp, =dempsey_fault_stack_top
+    stmfd   sp!, {r0-r12, lr}
+    mov     r0, #0
+    b       dempsey_fault_saved
+
+dempsey_fault_saved:
+    mov     r4, lr                          /* where the fault was taken */
+    mrs     r5, spsr                        /* what we were doing */
+    mov     r6, sp                          /* saved r0..r12, lr */
+    cps     #0x13                           /* supervisor: its stack pointer */
+    mov     r7, sp
+    cps     #0x17                           /* abort mode: a privileged mode */
+    /*
+     * The saved register block lives on dempsey_fault_stack.  The C
+     * handler must run on a different stack: if it reused the top of
+     * the same stack its own frame would overwrite the saved registers
+     * and the register dump below would be garbage.
+     */
+    ldr     sp, =dempsey_handler_stack_top
+    ldr     r12, =EXT(dempsey_fault_sp)
+    /*
+     * r6 was loaded in abort mode before the mode switch, so it points at
+     * the saved register block on dempsey_fault_stack.  r7 is the stack
+     * pointer of the context that was running in supervisor mode, so it is
+     * the stack the dump in the C handler has to walk.
+     */
+    str     r7, [r12]
+    mov     r1, r4
+    mov     r2, r5
+    mov     r3, r6
+    LOAD_ADDR(r12, dempsey_early_fault)
+    blx     r12
+1:  b       1b
+#endif
 /*
  * Initial stack
  */
@@ -323,6 +533,27 @@ _intstack:
 .space (8192), 0
 _intstack_top:
 
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+/*
+ * Stack of the early exception handlers: the stack of the mode that took
+ * the exception may be the one that just failed.
+ */
+.align 12
+dempsey_fault_stack:
+.space (4096), 0
+dempsey_fault_stack_top:
+/* Separate stack for the C handler, so it cannot clobber the saved registers. */
+.align 12
+dempsey_handler_stack:
+.space (4096), 0
+dempsey_handler_stack_top:
+/* Stack pointer of the context that failed, filled in by the vectors. */
+.align 2
+.globl  EXT(dempsey_fault_sp)
+LEXT(dempsey_fault_sp)
+.long 0
+#endif
+
 /*
  * ARM SMP stack.
  */
@@ -333,6 +564,7 @@ _debstack:
 _debstack_top:
 
 LOAD_ADDR_GEN_DEF(ExceptionVectorsBase)
+LOAD_ADDR_GEN_DEF(dempsey_early_fault)
 LOAD_ADDR_GEN_DEF(arm_init)
 LOAD_ADDR_GEN_DEF(intstack_top)
 LOAD_ADDR_GEN_DEF(intstack)

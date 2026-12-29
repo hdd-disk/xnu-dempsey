@@ -76,7 +76,7 @@
 	(sizeof (void *) + MCACHE_SIZE(ncpu) + CPU_CACHE_SIZE)
 
 #define	MCACHE_CPU(c) \
-	(mcache_cpu_t *)((void *)((char *)(c) + MCACHE_SIZE(cpu_number())))
+	(mcache_cpu_t *)((void *)((char *)(c) + MCACHE_SIZE(mcache_cpu_index())))
 
 /*
  * MCACHE_LIST_LOCK() and MCACHE_LIST_UNLOCK() are macros used
@@ -100,6 +100,24 @@
 #define	MCACHE_LOCK_TRY(l)	lck_mtx_try_lock(l)
 
 static int ncpu;
+
+/*
+ * Return a per-CPU cache index that is guaranteed to be within the range
+ * for which the caches were allocated.  If the runtime CPU number exceeds
+ * the number of CPUs known when mcache_init() ran (possible on a bring-up
+ * port where the CPU services have not been probed yet), fold it onto the
+ * last valid slot instead of indexing past the end of the per-CPU array.
+ */
+static inline int
+mcache_cpu_index(void)
+{
+	int c = cpu_number();
+
+	if (c < 0 || c >= ncpu)
+		c = (ncpu > 0) ? ncpu - 1 : 0;
+	return (c);
+}
+
 static lck_mtx_t *mcache_llock;
 static struct thread *mcache_llock_owner;
 static lck_attr_t *mcache_llock_attr;
@@ -179,6 +197,19 @@ mcache_init(void)
 	char name[32];
 
 	ncpu = ml_get_max_cpus();
+	if (ncpu < 1) {
+		/*
+		 * Never size the per-CPU arrays for zero CPUs: the first
+		 * access to mc_cpu[cpu_number()] would run past the end of
+		 * the allocation.  The boot CPU is always present.
+		 */
+		printf("mcache_init: ml_get_max_cpus() = %d, using 1\n", ncpu);
+		ncpu = 1;
+	}
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: mcache_init ncpu=%d alloc=%lu\n", ncpu,
+	    (unsigned long)MCACHE_ALLOC_SIZE);
+#endif
 
 	mcache_llock_grp_attr = lck_grp_attr_alloc_init();
 	mcache_llock_grp = lck_grp_alloc_init("mcache.list",
@@ -448,6 +479,16 @@ retry_alloc:
 		 * chain the object to any previous objects and return if
 		 * we've satisfied the number of requested objects.
 		 */
+		/*
+		 * Guard against an uninitialized/inconsistent per-CPU entry
+		 * (count non-zero but no filled bucket).  Without this the
+		 * accesses to cc_filled->bkt_obj[] below would fault.
+		 */
+		if (ccp->cc_objs > 0 && ccp->cc_filled == NULL) {
+			ccp->cc_objs = 0;
+			ccp->cc_pobjs = -1;
+		}
+
 		if (ccp->cc_objs > 0) {
 			mcache_obj_t *tail;
 			int objs;
@@ -486,6 +527,10 @@ retry_alloc:
 		 * bucket was full, exchange and try again.
 		 */
 		if (ccp->cc_pobjs > 0) {
+			if (ccp->cc_pfilled == NULL) {
+				ccp->cc_pobjs = -1;
+				continue;
+			}
 			mcache_cpu_refill(ccp, ccp->cc_pfilled, ccp->cc_pobjs);
 			continue;
 		}
@@ -706,6 +751,20 @@ mcache_free_ext(mcache_t *cp, mcache_obj_t *list)
 		if ((unsigned int)ccp->cc_objs <
 		    (unsigned int)ccp->cc_bktsize) {
 			/*
+			 * A valid filled bucket is required whenever the
+			 * object count is below the bucket size.  If the
+			 * per-CPU entry was never initialized (e.g. the
+			 * cache was sized for fewer CPUs than are running),
+			 * the count can be zero while the bucket pointer is
+			 * still NULL.  Recover instead of dereferencing NULL.
+			 */
+			if (ccp->cc_filled == NULL) {
+				ccp->cc_objs = -1;
+				ccp->cc_pobjs = -1;
+				continue;
+			}
+
+			/*
 			 * Reverse the list while we place the object into the
 			 * bucket; this effectively causes the most recently
 			 * freed object(s) to be reused during allocation.
@@ -733,6 +792,16 @@ mcache_free_ext(mcache_t *cp, mcache_obj_t *list)
 		 * bucket was empty, exchange and try again.
 		 */
 		if (ccp->cc_pobjs == 0) {
+			/*
+			 * A zero previous-object count with no previous
+			 * bucket means the per-CPU entry is uninitialized;
+			 * refilling with NULL would loop forever.  Drop the
+			 * bogus count and let the bucket/slab path recover.
+			 */
+			if (ccp->cc_pfilled == NULL) {
+				ccp->cc_pobjs = -1;
+				continue;
+			}
 			mcache_cpu_refill(ccp, ccp->cc_pfilled, ccp->cc_pobjs);
 			continue;
 		}

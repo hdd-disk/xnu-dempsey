@@ -26,6 +26,9 @@
  * 
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
+#include <sys/types.h>
+#include <sys/proc.h>
+
 #include <IOKit/IOBSD.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
@@ -33,6 +36,10 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <IOKit/storage/IOMedia.h>
+#include <IOKit/storage/IOMediaBSDClient.h>
+#include <IOKit/storage/IOApplePartitionScheme.h>
+#include <IOKit/storage/IOFDiskPartitionScheme.h>
 
 extern "C" {
 
@@ -50,9 +57,16 @@ extern vm_offset_t pmap_map(vm_offset_t, vm_map_offset_t, vm_map_offset_t,
 
 // how long to wait for matching root device, secs
 #if DEBUG
-#define ROOTDEVICETIMEOUT       120
+#define ROOTDEVICETIMEOUT       5
 #else
 #define ROOTDEVICETIMEOUT       60
+#endif
+
+/* Dempsey: timer deadline wakeups are unreliable, so we poll with IOSleep().
+ * SD card initialization can take 10-20 seconds on this hardware. Use a
+ * longer timeout than the generic ROOTDEVICETIMEOUT. */
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+#define DEMPSEY_ROOT_TIMEOUT    60
 #endif
 
 extern dev_t mdevadd(int devid, uint64_t base, unsigned int size, int phys);
@@ -60,9 +74,483 @@ extern dev_t mdevlookup(int devid);
 extern void mdevremoveall(void);
 extern void di_root_ramfile(IORegistryEntry * entry);
 
-#if defined(BOARD_CONFIG_QSD8250_LEO)
+#if defined(BOARD_CONFIG_QSD8250_LEO) || defined(BOARD_CONFIG_MSM8226_DEMPSEY)
 extern "C" void ios7leo_root_file_status(void);
 extern "C" void ios7leo_root_file_selected(const char *, unsigned, unsigned);
+#endif
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+extern "C" int dempsey_sdcc2_state(void);
+extern "C" int dempsey_storage_stage(void);
+extern "C" int dempsey_media_state(void);
+extern "C" int dempsey_match_stage(void);
+extern "C" unsigned int dempsey_match_gm(void);
+extern "C" unsigned int ios7leo_root_file_phase(void);
+extern "C" int ios7leo_root_file_locator_error(void);
+extern "C" void ios7leo_root_file_probe_info(unsigned *,unsigned *,int *,
+                                             unsigned *,unsigned *,unsigned *,unsigned *);
+extern "C" void ios7leo_root_file_census(char *,unsigned);
+extern "C" void ios7leo_root_file_note(char *,unsigned);
+extern "C" unsigned int g_dempsey_sector0_sig;
+extern "C" unsigned int g_dempsey_sector0_types;
+extern "C" unsigned int g_dempsey_read_count;
+extern "C" int gDempseyAppleARMPECtorRan;
+extern "C" int gDempseyARMCPUctorRan;
+extern "C" unsigned int g_dempsey_startio_meta;
+extern "C" unsigned int g_dempsey_mc_seen;
+extern "C" unsigned int g_dempsey_mc_added;
+extern "C" unsigned int g_dempsey_mc_nostalled;
+extern "C" unsigned int g_dempsey_mc_pre;
+extern "C" unsigned int g_dempsey_mc_post;
+extern "C" unsigned int g_dempsey_mc_stalled_count;
+extern "C" unsigned int g_dempsey_mc_stalled_result;
+extern "C" unsigned int g_dempsey_mc_dict_count;
+extern "C" unsigned int g_dempsey_mc_result;
+extern "C" unsigned int g_dempsey_mc_kext;
+extern "C" unsigned int g_dempsey_mc_lookup_calls;
+extern "C" unsigned int g_dempsey_mc_lookup_hits;
+
+/* Snapshot of the state that the panic report needs, refreshed every poll so
+ * that no allocation has to happen in the panic path. */
+static unsigned int g_dempsey_meta_media;
+static unsigned int g_dempsey_meta_bsd;
+static unsigned int g_dempsey_meta_scheme;
+static unsigned int g_dempsey_meta_blk;
+static unsigned int g_dempsey_meta_pe;
+static unsigned int g_dempsey_media_total;
+static unsigned int g_dempsey_media_matched;
+static unsigned int g_dempsey_media_bsd;
+
+static const OSMetaClass *dempsey_meta_for(const char *name)
+{
+    const OSSymbol *sym = OSSymbol::withCString(name);
+    const OSMetaClass *meta = 0;
+
+    if (sym) {
+        meta = OSMetaClass::getMetaClassWithName(sym);
+        sym->release();
+    }
+    return meta;
+}
+
+static bool dempsey_is_storage_node(IOService *service)
+{
+    /* Do not use metaCast("IOMedia") here: on this port the OSMetaClass name
+     * registry can be empty, which makes every name-based cast fail.  The
+     * compile-time OSDynamicCast uses the class pointer chain and keeps
+     * working. */
+    return OSDynamicCast(IOMedia, service) != 0;
+}
+
+/* The config thread can be starved while bsd_init() spins in the root wait
+ * loop, leaving whole-disk IOMedia objects without the partition scheme and
+ * BSD client that the root search needs.  IOService::getMatchingServices()
+ * cannot be used to find them because it only returns services that are
+ * already in the matched state, and the newly registered media is not.  Walk
+ * the service plane itself, collect every storage node whose config job is
+ * still pending, and run those jobs in this thread.  Each match can publish
+ * more nodes (partitions, BSD clients), so repeat until nothing is pending. */
+static void dempsey_force_media_match(void)
+{
+    int pass;
+
+    for (pass = 0; pass < 8; pass++) {
+        IORegistryIterator *iter;
+        OSArray *pending;
+        IORegistryEntry *entry;
+        bool ran = false;
+        unsigned int i;
+
+        iter = IORegistryIterator::iterateOver(gIOServicePlane,
+                                               kIORegistryIterateRecursively);
+        if (!iter)
+            return;
+
+        pending = OSArray::withCapacity(8);
+        if (!pending) {
+            iter->release();
+            return;
+        }
+
+        while ((entry = iter->getNextObject())) {
+            IOService *service = OSDynamicCast(IOService, entry);
+
+            if (!service || !dempsey_is_storage_node(service))
+                continue;
+            pending->setObject(service);
+        }
+        iter->release();
+
+        for (i = 0; i < pending->getCount(); i++) {
+            IOService *service = (IOService *)pending->getObject(i);
+
+            if (service->dempseyForceMatch(kIOServiceSynchronous)) {
+                IOLog("IOFindBSDRoot: forced sync match on %s\n",
+                      service->getName() ? service->getName() : "storage");
+                ran = true;
+            }
+        }
+        pending->release();
+
+        if (!ran)
+            break;
+    }
+}
+
+/* Collect every IOMedia currently in the service plane.  The returned array
+ * retains the media objects until it is released. */
+static OSArray *dempsey_collect_media(void)
+{
+    OSArray *list;
+    IORegistryIterator *iter;
+    IORegistryEntry *entry;
+
+    list = OSArray::withCapacity(8);
+    if (!list)
+        return 0;
+    iter = IORegistryIterator::iterateOver(gIOServicePlane,
+                                           kIORegistryIterateRecursively);
+    if (!iter) {
+        list->release();
+        return 0;
+    }
+    while ((entry = iter->getNextObject())) {
+        IOMedia *media = OSDynamicCast(IOMedia, entry);
+
+        if (media)
+            list->setObject(media);
+    }
+    iter->release();
+    return list;
+}
+
+/* Directly attach, probe and start a partition scheme on a whole media.
+ * Normally the catalogue does this, but on this port class-name lookups in
+ * the catalogue fail, so bring the scheme up ourselves.  Both the Apple
+ * Partition Map (rootfs.img from an IPSW is an APM disk image) and the FDisk
+ * MBR are tried; a scheme whose signature does not match declines in probe
+ * and leaves the media untouched. */
+static bool dempsey_start_partition_scheme(IOMedia *media,
+                                           IOPartitionScheme *scheme,
+                                           const char *mask,
+                                           OSDictionary *contentTable,
+                                           const char *label)
+{
+    SInt32 score;
+
+    if (!scheme)
+        return false;
+    if (!scheme->init()) {
+        scheme->release();
+        return false;
+    }
+    if (contentTable)
+        scheme->setProperty("Content Table", contentTable);
+    if (mask)
+        scheme->setProperty("Content Mask", mask);
+    if (!scheme->attach(media)) {
+        scheme->release();
+        return false;
+    }
+    score = 0;
+    if (!scheme->probe(media, &score)) {
+        scheme->detach(media);
+        scheme->release();
+        return false;
+    }
+    if (!scheme->start(media)) {
+        scheme->detach(media);
+        scheme->release();
+        return false;
+    }
+    IOLog("IOFindBSDRoot: direct %s partition scheme started\n", label);
+    scheme->release();
+    return true;
+}
+
+static void dempsey_attach_partition_scheme(IOMedia *media)
+{
+    OSBoolean *whole;
+    OSDictionary *contentTable;
+
+    whole = OSDynamicCast(OSBoolean, media->getProperty(kIOMediaWholeKey));
+    if (!whole || !whole->getValue())
+        return;
+    if (media->getProperty("DempseyPartitionScanned"))
+        return;
+    media->setProperty("DempseyPartitionScanned", kOSBooleanTrue);
+
+    /* mdb/drvr images and IPSW rootfs images carry an Apple Partition Map. */
+    dempsey_start_partition_scheme(media, new IOApplePartitionScheme,
+                                   0, 0, "Apple");
+
+    /* Supply the personality's partition-type table; without it the HFS
+     * partition would get Content "0xAF" instead of "Apple_HFS". */
+    contentTable = OSDictionary::withCapacity(4);
+    if (contentTable) {
+        static const struct {
+            const char *type;
+            const char *content;
+        } entries[] = {
+            { "0xAF", "Apple_HFS" },
+            { "0xAB", "Apple_Boot" },
+            { "0x0B", "DOS_FAT_32" },
+            { "0x0C", "Windows_FAT_32" },
+        };
+        unsigned int i;
+
+        for (i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
+            OSString *content = OSString::withCString(entries[i].content);
+
+            if (content) {
+                contentTable->setObject(entries[i].type, content);
+                content->release();
+            }
+        }
+    }
+    dempsey_start_partition_scheme(media, new IOFDiskPartitionScheme,
+                                   "FDisk_partition_scheme", contentTable,
+                                   "FDisk");
+    if (contentTable)
+        contentTable->release();
+}
+
+static void dempsey_publish_bsd_clients(OSArray *list)
+{
+    unsigned int i;
+
+    for (i = 0; i < list->getCount(); i++) {
+        IOMedia *media = (IOMedia *) list->getObject(i);
+        IOMediaBSDClient *client;
+
+        if (!media)
+            continue;
+        if (media->getProperty(kIOBSDNameKey))
+            continue;
+
+        client = new IOMediaBSDClient;
+        if (!client)
+            continue;
+        if (!client->init()) {
+            client->release();
+            continue;
+        }
+        if (!client->attach(media)) {
+            client->release();
+            continue;
+        }
+        if (!client->start(media)) {
+            client->detach(media);
+            client->release();
+            continue;
+        }
+        IOLog("IOFindBSDRoot: direct BSD client for %s (%s)\n",
+              media->getName() ? media->getName() : "?",
+              media->getProperty(kIOBSDNameKey) ? "named" : "NO NAME");
+        client->release();
+    }
+}
+
+/* Bring up the partition/BSD layer without relying on the IOKit catalogue.
+ * Repeat-friendly: a media that already has a BSD name is left alone. */
+static void dempsey_publish_storage_nodes(void)
+{
+    OSArray *list;
+    unsigned int i;
+
+    list = dempsey_collect_media();
+    if (list) {
+        for (i = 0; i < list->getCount(); i++)
+            dempsey_attach_partition_scheme((IOMedia *) list->getObject(i));
+        list->release();
+    }
+
+    /* Re-collect: a successful probe above may have created partitions. */
+    list = dempsey_collect_media();
+    if (!list)
+        return;
+    dempsey_publish_bsd_clients(list);
+    list->release();
+}
+
+/* Find the best root candidate by walking the registry, bypassing the
+ * name-based catalogue match tables (which depend on the meta class name
+ * registry).  Preference: the ROOTFS.HFS file media, then Apple_HFS,
+ * then any partition, and only then any other media.
+ *
+ * A whole-disk media without an HFS content hint is the FAT card that
+ * carries the root file.  The VFS cannot mount a FAT volume as the root,
+ * so such a media is never a candidate: picking it makes vfs_mountroot()
+ * fail with ENODEV and the board panic with a misleading "root mount
+ * failed" message.  When no real root candidate exists the search returns
+ * nothing and the caller keeps waiting for the storage stack to come up. */
+static IOMedia *dempsey_find_root_media(void)
+{
+    OSArray *list;
+    IOMedia *bestRoot = 0;
+    IOMedia *bestHFS = 0;
+    IOMedia *bestPartition = 0;
+    IOMedia *bestAny = 0;
+    IOMedia *best;
+    unsigned int i;
+
+    list = dempsey_collect_media();
+    if (!list)
+        return 0;
+
+    for (i = 0; i < list->getCount(); i++) {
+        IOMedia *media = (IOMedia *) list->getObject(i);
+        OSString *content;
+        OSString *tag;
+        bool whole;
+
+        if (!media)
+            continue;
+        if (!media->getProperty(kIOBSDNameKey))
+            continue;
+        if (!media->getProperty(kIOBSDMajorKey))
+            continue;
+
+        content = OSDynamicCast(OSString,
+                                media->getProperty(kIOMediaContentKey));
+        tag = OSDynamicCast(OSString,
+                            media->getProperty("IOS7LeoRootFile"));
+        whole = media->isWhole();
+
+        /* The media that carries IOS7/ROOTFS.HFS is the root on this board. */
+        if (!bestRoot && tag)
+            bestRoot = media;
+        if (!bestHFS && content &&
+            (content->isEqualTo("Apple_HFS") ||
+             content->isEqualTo("Apple_HFSX")))
+            bestHFS = media;
+        /* A partition (not the whole card) is the next best candidate: the
+         * partition scheme may not have set a content hint for it. */
+        if (!whole && !bestPartition)
+            bestPartition = media;
+        if (!whole && !bestAny)
+            bestAny = media;
+    }
+
+    best = bestRoot ? bestRoot :
+           (bestHFS ? bestHFS :
+            (bestPartition ? bestPartition : bestAny));
+    if (best) {
+        OSString *content = OSDynamicCast(OSString,
+                                          best->getProperty(kIOMediaContentKey));
+        OSString *bsd = OSDynamicCast(OSString,
+                                      best->getProperty(kIOBSDNameKey));
+        OSNumber *major = OSDynamicCast(OSNumber,
+                                         best->getProperty(kIOBSDMajorKey));
+        OSNumber *minor = OSDynamicCast(OSNumber,
+                                         best->getProperty(kIOBSDMinorKey));
+        IOLog("IOFindBSDRoot: root media %s content=%s whole=%d bsd=%s dev=%d.%d\n",
+              best->getName() ? best->getName() : "?",
+              content ? content->getCStringNoCopy() : "?",
+              best->isWhole() ? 1 : 0,
+              bsd ? bsd->getCStringNoCopy() : "?",
+              major ? (int)major->unsigned32BitValue() : -1,
+              minor ? (int)minor->unsigned32BitValue() : -1);
+        best->retain();
+    }
+    list->release();
+    return best;
+}
+
+static void dempsey_update_diag(void)
+{
+    OSDictionary *mediaMatch;
+    OSIterator *iter;
+    IORegistryIterator *regIter;
+    IORegistryEntry *entry;
+
+    g_dempsey_meta_media  = (unsigned int)dempsey_meta_for("IOMedia");
+    g_dempsey_meta_bsd    = (unsigned int)dempsey_meta_for("IOMediaBSDClient");
+    g_dempsey_meta_scheme = (unsigned int)dempsey_meta_for("IOFDiskPartitionScheme");
+    g_dempsey_meta_blk    = (unsigned int)dempsey_meta_for("IOBlockStorageDriver");
+    g_dempsey_meta_pe     = (unsigned int)dempsey_meta_for("DempseyPlatformExpert");
+
+    g_dempsey_media_total = 0;
+    g_dempsey_media_bsd = 0;
+
+    regIter = IORegistryIterator::iterateOver(gIOServicePlane,
+                                              kIORegistryIterateRecursively);
+    if (regIter) {
+        while ((entry = regIter->getNextObject())) {
+            IOMedia *media = OSDynamicCast(IOMedia, entry);
+
+            if (!media)
+                continue;
+            g_dempsey_media_total++;
+            if (media->getProperty(kIOBSDNameKey))
+                g_dempsey_media_bsd++;
+        }
+        regIter->release();
+    }
+
+    g_dempsey_media_matched = 0;
+    mediaMatch = IOService::serviceMatching("IOMedia");
+    if (mediaMatch) {
+        iter = IOService::getMatchingServices(mediaMatch);
+        mediaMatch->release();
+        if (iter) {
+            while (iter->getNextObject())
+                g_dempsey_media_matched++;
+            iter->release();
+        }
+    }
+}
+
+static void dempsey_dump_media(void)
+{
+    IORegistryIterator *iter;
+    IORegistryEntry *entry;
+    bool any = false;
+
+    iter = IORegistryIterator::iterateOver(gIOServicePlane,
+                                           kIORegistryIterateRecursively);
+    if (!iter) {
+        IOLog("IOFindBSDRoot: no service plane\n");
+        return;
+    }
+    while ((entry = iter->getNextObject())) {
+        IOMedia *media = OSDynamicCast(IOMedia, entry);
+        OSString *content;
+        OSBoolean *whole;
+        OSBoolean *leaf;
+        OSString *bsd;
+
+        if (!media)
+            continue;
+        any = true;
+        content = OSDynamicCast(OSString,
+                                media->getProperty(kIOMediaContentKey));
+        whole = OSDynamicCast(OSBoolean,
+                              media->getProperty(kIOMediaWholeKey));
+        leaf = OSDynamicCast(OSBoolean,
+                             media->getProperty(kIOMediaLeafKey));
+        bsd = OSDynamicCast(OSString,
+                            media->getProperty(kIOBSDNameKey));
+        IOLog("IOFindBSDRoot: media %s content=%s whole=%d leaf=%d bsd=%s\n",
+              media->getName() ? media->getName() : "?",
+              content ? content->getCStringNoCopy() : "?",
+              whole ? (int)whole->getValue() : -1,
+              leaf ? (int)leaf->getValue() : -1,
+              bsd ? bsd->getCStringNoCopy() : "?");
+    }
+    iter->release();
+
+    if (!any)
+        IOLog("IOFindBSDRoot: no IOMedia services\n");
+}
+
+/* Called from bsd_init() when the root mount fails.  The mount loop retries
+ * forever, so ordinary IOLog output scrolls away; this runs immediately
+ * before a diagnostic panic so the media map stays on screen. */
+extern "C" void dempsey_dump_root_state(void)
+{
+    dempsey_dump_media();
+}
 #endif
 
 kern_return_t
@@ -342,6 +830,7 @@ kern_return_t IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
     const char *	look = 0;
     int			len;
     bool		debugInfoPrintedOnce = false;
+    bool		autoMatching = false;
     const char * 	uuidStr = NULL;
 
     static int		mountAttempts = 0;
@@ -517,6 +1006,7 @@ kern_return_t IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
             matching->setObject("Content", astring);
             astring->release();
         }
+        autoMatching = true;
     }
 
     if( true && matching) {
@@ -528,39 +1018,182 @@ kern_return_t IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
         }
     }
 
+    /* Dempsey: timer deadline wakeups are unreliable on this port, and
+     * waitForMatchingService() sleeps on a deadline (even with timeout 0),
+     * which never wakes up here.  Poll the registry directly instead and
+     * use IOSleep(), which is a pure spin (delay_for_interval) on this
+     * port. */
     do {
-#if defined(BOARD_CONFIG_QSD8250_LEO)
+#if defined(BOARD_CONFIG_QSD8250_LEO) || defined(BOARD_CONFIG_MSM8226_DEMPSEY)
         ios7leo_root_file_status();
 #endif
-        t.tv_sec = ROOTDEVICETIMEOUT;
-        t.tv_nsec = 0;
-	matching->retain();
-        service = IOService::waitForService( matching, &t );
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        dempsey_publish_storage_nodes();
+        dempsey_force_media_match();
+        dempsey_update_diag();
+#endif
+        service = 0;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        /* Dempsey: the catalogue's matchInternal() checks the provider class by name
+         * through the OSMetaClass registry.  If that registry is empty the
+         * standard getMatchingServices() path can never return a media, so
+         * walk the plane ourselves while auto-matching.  The generic match
+         * is not used while auto-matching: it can only return media whose
+         * content hint is unknown, and the card that carries the root file
+         * is such a media - mounting it as the root can never work. */
+        if (autoMatching) {
+            service = (IOService *) dempsey_find_root_media();
+        } else
+#endif
+        {
+            OSIterator *iter = IOService::getMatchingServices( matching );
+
+            if( iter ) {
+                service = (IOService *) iter->getNextObject();
+                if( service )
+                    service->retain();
+                iter->release();
+            }
+        }
         rootMountTries++;
 
-        /* Give up after a while. */
-        if(rootMountTries == 30)
-            panic("Gave up trying to mount root");
+        if( service ) {
+            break;
+        }
 
-	if( (!service) || (mountAttempts == 10)) {
-            PE_display_icon( 0, "noroot");
-            IOLog( "Still waiting for root device\n" );
-            if( !debugInfoPrintedOnce) {
-                debugInfoPrintedOnce = true;
-                if( gIOKitDebug & kIOLogDTree) {
-                    IOLog("\nDT plane:\n");
-                    IOPrintPlane( gIODTPlane );
-                }
-                if( gIOKitDebug & kIOLogServiceTree) {
-                    IOLog("\nService plane:\n");
-                    IOPrintPlane( gIOServicePlane );
-                }
-                if( gIOKitDebug & kIOLogMemory)
-                    IOPrintMemory();
+        /* The card may hold a whole-disk HFS+ volume (no MBR), or a
+         * partition whose Content property was not set.  After a few
+         * tries with Content=Apple_HFS, retry with any leaf IOMedia and
+         * let the VFS probe decide. */
+        if( autoMatching && (rootMountTries == 5) ) {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+            /* On Dempsey the search walks the registry itself and does not
+             * use the catalogue, so say what is actually missing: the media
+             * that carries the root volume is created by the root file
+             * mapper, and its phase tells whether it is still looking for
+             * the volume or has already given up. */
+            IOLog("IOFindBSDRoot: no Apple_HFS media yet, root file mapper "
+                  "phase=%u locator error=%d, waiting\n",
+                  ios7leo_root_file_phase(), ios7leo_root_file_locator_error());
+#else
+            IOLog("IOFindBSDRoot: no Apple_HFS media, "
+                  "retrying any leaf IOMedia\n");
+            matching->release();
+            matching = IOService::serviceMatching( "IOMedia" );
+            if( matching )
+                matching->setObject("Leaf", kOSBooleanTrue);
+#endif
+        }
+
+#if !defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        /* A raw HFS+ image written to the whole card has neither an MBR nor
+         * a Leaf property.  Drop the filters entirely and let the VFS probe
+         * the whole-disk media. */
+        if( autoMatching && (rootMountTries == 8) ) {
+            IOLog("IOFindBSDRoot: no leaf media, retrying any IOMedia\n");
+            matching->release();
+            matching = IOService::serviceMatching( "IOMedia" );
+        }
+#endif
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        if( rootMountTries == 3 )
+            dempsey_dump_media();
+        
+        /* Print diagnostic state every poll */
+        IOLog("IOFindBSDRoot: poll %d: sdcc2=%d storage=%d media=%d match=%d gm=%x "
+              "m=%x/%x/%x/%x/%x c=%u/%u/%u sec=%04x/%02x,%02x,%02x,%02x rd=%u ctor=%d/%d "
+              "startio=%x mc=%u/%u/%u pre=%u post=%u st=%x/%x dict=%x res=%x k=%u lk=%u/%u\n",
+              rootMountTries,
+              dempsey_sdcc2_state(), dempsey_storage_stage(),
+              dempsey_media_state(), dempsey_match_stage(),
+              dempsey_match_gm(),
+              g_dempsey_meta_media, g_dempsey_meta_bsd,
+              g_dempsey_meta_scheme, g_dempsey_meta_blk,
+              g_dempsey_meta_pe,
+              g_dempsey_media_total, g_dempsey_media_matched,
+              g_dempsey_media_bsd,
+              g_dempsey_sector0_sig, (g_dempsey_sector0_types >> 24) & 0xff,
+              (g_dempsey_sector0_types >> 16) & 0xff,
+              (g_dempsey_sector0_types >> 8) & 0xff,
+              g_dempsey_sector0_types & 0xff,
+              g_dempsey_read_count,
+              gDempseyAppleARMPECtorRan, gDempseyARMCPUctorRan,
+              g_dempsey_startio_meta,
+              g_dempsey_mc_seen, g_dempsey_mc_added, g_dempsey_mc_nostalled,
+              g_dempsey_mc_pre, g_dempsey_mc_post,
+              g_dempsey_mc_stalled_count, g_dempsey_mc_stalled_result,
+              g_dempsey_mc_dict_count, g_dempsey_mc_result,
+              g_dempsey_mc_kext, g_dempsey_mc_lookup_calls,
+              g_dempsey_mc_lookup_hits);
+#endif
+
+        /* Give up after ROOTDEVICETIMEOUT polls; each poll spins for one second.
+ * For Dempsey, use the longer DEMPSEY_ROOT_TIMEOUT. */
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        if( rootMountTries >= DEMPSEY_ROOT_TIMEOUT ) {
+            unsigned probeLba=0,probeCount=0;
+            unsigned head0=0,head1=0,head2=0,head3=0;
+            int probeError=0;
+            char census[256];
+            char note[128];
+            ios7leo_root_file_probe_info(&probeLba,&probeCount,&probeError,
+                                         &head0,&head1,&head2,&head3);
+            ios7leo_root_file_census(census,sizeof(census));
+            ios7leo_root_file_note(note,sizeof(note));
+            panic("Gave up trying to mount root (no timer) "
+                  "sdcc2=%d storage=%d media=%d match=%d gm=%x "
+                  "m=%x/%x/%x/%x/%x c=%u/%u/%u sec=%04x/%02x,%02x,%02x,%02x rd=%u ctor=%d/%d "
+                  "startio=%x mc=%u/%u/%u pre=%u post=%u st=%x/%x dict=%x res=%x k=%u lk=%u/%u "
+                  "rootfile-phase=%u rootfile-locator-error=%d "
+                  "probe=%u/%u/%02x%02x%02x%02x census=%s note=%s",
+                  dempsey_sdcc2_state(), dempsey_storage_stage(),
+                  dempsey_media_state(), dempsey_match_stage(),
+                  dempsey_match_gm(),
+                  g_dempsey_meta_media, g_dempsey_meta_bsd,
+                  g_dempsey_meta_scheme, g_dempsey_meta_blk,
+                  g_dempsey_meta_pe,
+                  g_dempsey_media_total, g_dempsey_media_matched,
+                  g_dempsey_media_bsd,
+                  g_dempsey_sector0_sig, (g_dempsey_sector0_types >> 24) & 0xff,
+                  (g_dempsey_sector0_types >> 16) & 0xff,
+                  (g_dempsey_sector0_types >> 8) & 0xff,
+                  g_dempsey_sector0_types & 0xff,
+                  g_dempsey_read_count,
+                  gDempseyAppleARMPECtorRan, gDempseyARMCPUctorRan,
+                  g_dempsey_startio_meta,
+                  g_dempsey_mc_seen, g_dempsey_mc_added, g_dempsey_mc_nostalled,
+                  g_dempsey_mc_pre, g_dempsey_mc_post,
+                  g_dempsey_mc_stalled_count, g_dempsey_mc_stalled_result,
+                  g_dempsey_mc_dict_count, g_dempsey_mc_result,
+                  g_dempsey_mc_kext, g_dempsey_mc_lookup_calls,
+                  g_dempsey_mc_lookup_hits,
+                  ios7leo_root_file_phase(), ios7leo_root_file_locator_error(),
+                  probeLba,probeCount,head0,head1,head2,head3,census,note);
+        }
+#else
+        if( rootMountTries >= ROOTDEVICETIMEOUT ) {
+            panic("Gave up trying to mount root (no timer)");
+        }
+#endif
+
+        PE_display_icon( 0, "noroot");
+        IOLog( "Still waiting for root device (poll %d)\n", rootMountTries );
+        if( !debugInfoPrintedOnce) {
+            debugInfoPrintedOnce = true;
+            IOLog("\nService plane:\n");
+            IOPrintPlane( gIOServicePlane );
+            if( gIOKitDebug & kIOLogDTree) {
+                IOLog("\nDT plane:\n");
+                IOPrintPlane( gIODTPlane );
             }
-	}
-    } while( !service);
-    matching->release();
+            if( gIOKitDebug & kIOLogMemory)
+                IOPrintMemory();
+        }
+
+        IOSleep( 1000 );  /* spin for one second */
+
+    } while( true );
 
     if ( service && mediaProperty ) {
         service = (IOService *)service->getProperty(mediaProperty);
@@ -612,7 +1245,7 @@ kern_return_t IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
     else
 	IOLog("\n");
 
-#if defined(BOARD_CONFIG_QSD8250_LEO)
+#if defined(BOARD_CONFIG_QSD8250_LEO) || defined(BOARD_CONFIG_MSM8226_DEMPSEY)
     if (service && mjr && iostr) {
         OSString *tag = OSDynamicCast(OSString, service->getProperty("IOS7LeoRootFile"));
         if (tag && tag->isEqualTo("IOS7/ROOTFS.HFS"))

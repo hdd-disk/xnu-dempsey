@@ -154,6 +154,24 @@
 #include <sys/kern_memorystatus.h>
 #endif
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+/*
+ * Exec/loader diagnostics reported in the Dempsey panic summary; the
+ * definitions live next to dempsey_exec_info() in load_init_program().
+ */
+extern int	dempsey_exec_stage;
+extern int	dempsey_exec_namei_errno;
+extern int	dempsey_dylinker_result;
+extern int	dempsey_macho_namei_errno;
+extern char	dempsey_dylinker_path[48];
+extern char	dempsey_exec_path[24];
+extern unsigned	dempsey_exec_rdir;
+extern unsigned	dempsey_exec_cdir;
+extern unsigned	dempsey_exec_fdflags;
+extern unsigned	dempsey_rootv;
+extern unsigned	dempsey_rootv_flags;
+#endif
+
 #if CONFIG_DTRACE
 /* Do not include dtrace.h, it redefines kmem_[alloc/free] */
 extern void (*dtrace_fasttrap_exec_ptr)(proc_t);
@@ -1288,14 +1306,23 @@ exec_activate_image(struct image_params *imgp)
 	int iterlimit = EAI_ITERLIMIT;
 	proc_t p = vfs_context_proc(imgp->ip_vfs_context);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 3;
+#endif
 	error = execargs_alloc(imgp);
 	if (error)
 		goto bad;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 4;
+#endif
 	
 	error = exec_save_path(imgp, imgp->ip_user_fname, imgp->ip_seg);
 	if (error) {
 		goto bad_notrans;
 	}
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 5;
+#endif
 
 	/* Use imgp->ip_strings, which contains the copyin-ed exec path */
 	DTRACE_PROC1(exec, uintptr_t, imgp->ip_strings);
@@ -1304,6 +1331,23 @@ exec_activate_image(struct image_params *imgp)
 		   UIO_SYSSPACE, CAST_USER_ADDR_T(imgp->ip_strings), imgp->ip_vfs_context);
 again:
 	error = namei(&nd);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 6;
+	dempsey_exec_namei_errno = error;
+	{
+		struct filedesc *namei_fdp = p->p_fd;
+
+		strlcpy(dempsey_exec_path, imgp->ip_strings,
+		        sizeof(dempsey_exec_path));
+		dempsey_exec_rdir = (unsigned)namei_fdp->fd_rdir;
+		dempsey_exec_cdir = (unsigned)namei_fdp->fd_cdir;
+		dempsey_exec_fdflags = namei_fdp->fd_flags;
+		dempsey_rootv = (unsigned)rootvnode;
+		dempsey_rootv_flags = rootvnode ? (unsigned)rootvnode->v_lflag
+		                                : 0xffffffffu;
+	}
+	printf("Dempsey: exec namei '%s' -> %d\n", imgp->ip_strings, error);
+#endif
 	if (error)
 		goto bad_notrans;
 	imgp->ip_ndp = &nd;	/* successful namei(); call nameidone() later */
@@ -1325,10 +1369,16 @@ again:
 	proc_unlock(p);
 	if (error)
 		goto bad_notrans;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 7;
+#endif
 
 	error = exec_check_permissions(imgp);
 	if (error)
 		goto bad;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 8;
+#endif
 
 	/* Copy; avoid invocation of an interpreter overwriting the original */
 	if (once) {
@@ -1342,6 +1392,9 @@ again:
 			&resid, vfs_context_proc(imgp->ip_vfs_context));
 	if (error)
 		goto bad;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 9;
+#endif
 		
 encapsulated_binary:
 	/* Limit the number of iterations we will attempt on each binary */
@@ -1394,6 +1447,9 @@ encapsulated_binary:
 			break;
 		}
 	}
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 10;
+#endif
 
 	/*
 	 * Call out to allow 3rd party notification of exec. 
@@ -2442,6 +2498,10 @@ __mac_execve(proc_t p, struct __mac_execve_args *uap, int32_t *retval)
 	imgp->ip_p_comm = alt_p_comm;		/* for PowerPC */
 	imgp->ip_seg = (is_64 ? UIO_USERSPACE64 : UIO_USERSPACE32);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 1;
+#endif
+
 #if CONFIG_MACF
 	if (uap->mac_p != USER_ADDR_NULL) {
 		error = mac_execve_enter(uap->mac_p, imgp);
@@ -2452,7 +2512,13 @@ __mac_execve(proc_t p, struct __mac_execve_args *uap, int32_t *retval)
 	}
 #endif
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 2;
+#endif
 	error = exec_activate_image(imgp);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_exec_stage = 11;
+#endif
 #if BOARD_CONFIG_ARMPBA8
 	if (ios7lab_exec_trace)
 		printf("IOS7LAB exec trace pid=%d comm=%s preferences=%d error=%d path=%s\n",
@@ -3667,6 +3733,37 @@ create_unix_stack(vm_map_t map, load_result_t* load_result,
 
 static char		init_program_name[128] = "";
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+/*
+ * One-line description of everything that could make the init exec fail,
+ * carried in the panic message itself: the panic line stays on the panel
+ * while the lines printed before it scroll away.
+ */
+static char		dempsey_exec_info[512] = "";
+static char		dempsey_exec_pre[200] = "";
+
+/*
+ * Results recorded by the exec and Mach-O loader paths so that the panic
+ * summary can report them even though the console lines printed earlier
+ * have scrolled off the panel.
+ */
+int			dempsey_exec_stage = -1;
+int			dempsey_exec_namei_errno = -1;
+int			dempsey_dylinker_result = -1;
+int			dempsey_macho_namei_errno = -1;
+char			dempsey_dylinker_path[48] = "";
+char			dempsey_exec_path[24] = "";
+unsigned		dempsey_init_addr;
+int			dempsey_init_copyout_err = -1;
+int			dempsey_init_readback_err = -1;
+char			dempsey_init_readback[24] = "";
+unsigned		dempsey_exec_rdir;
+unsigned		dempsey_exec_cdir;
+unsigned		dempsey_exec_fdflags;
+unsigned		dempsey_rootv;
+unsigned		dempsey_rootv_flags;
+#endif
+
 struct execve_args	init_exec_args;
 
 /*
@@ -3709,8 +3806,27 @@ load_init_program(proc_t p)
 
     kprintf("attempting to start init of %s\n", init_program_name);
 
-	(void) copyout((caddr_t) init_program_name, CAST_USER_ADDR_T(init_addr),
+	error = copyout((caddr_t) init_program_name, CAST_USER_ADDR_T(init_addr),
 			(unsigned) sizeof(init_program_name)+1);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		char back[24];
+		int cin_err;
+
+		cin_err = copyin(CAST_USER_ADDR_T(init_addr), back,
+		                 sizeof(back) - 1);
+		dempsey_init_addr = (unsigned)init_addr;
+		dempsey_init_copyout_err = error;
+		dempsey_init_readback_err = cin_err;
+		if (cin_err == 0) {
+			back[sizeof(back) - 1] = '\0';
+			strlcpy(dempsey_init_readback, back,
+			        sizeof(dempsey_init_readback));
+		}
+		printf("Dempsey: init path addr=%x readback=%d '%s'\n",
+		       (unsigned)init_addr, cin_err, dempsey_init_readback);
+	}
+#endif
 
 	argv[argc++] = (uint32_t)init_addr;
 	init_addr += sizeof(init_program_name);
@@ -3759,13 +3875,90 @@ load_init_program(proc_t p)
 #if defined(BOARD_CONFIG_QSD8250_LEO)
     printf("Leo boot: init execve begin path=%s\n", init_program_name);
 #endif
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		extern void ios7leo_root_file_summary(char *, unsigned);
+		struct mount *mp = NULL;
+		static const char *const dempsey_probe[] = {
+			"/", "/sbin", "/sbin/launchd", "/usr/lib/dyld", "/usr",
+			"/System", "/bin", NULL
+		};
+		char probes[80];
+		char storage[160];
+		vfs_context_t probe_ctx = vfs_context_current();
+		size_t used = 0;
+		int probe;
+
+		/*
+		 * The mount succeeded and VFS_ROOT returned '/', so a failed
+		 * lookup of /sbin/launchd is either a broken catalog search or
+		 * a volume that is not the system volume.  Report each lookup
+		 * separately to tell those two cases apart.
+		 */
+		probes[0] = '\0';
+		for (probe = 0; dempsey_probe[probe] != NULL; probe++) {
+			vnode_t probe_vp = NULLVP;
+			int probe_err = vnode_lookup(dempsey_probe[probe], 0,
+			                             &probe_vp, probe_ctx);
+
+			printf("Dempsey: probe %s -> %d%s\n", dempsey_probe[probe],
+			       probe_err, (probe_vp != NULLVP) ? "" : " (no vnode)");
+			if (probe_vp != NULLVP)
+				vnode_put(probe_vp);
+			if (used < sizeof(probes))
+				used += snprintf(probes + used, sizeof(probes) - used,
+				                 "%s%d", (probe != 0) ? "," : "",
+				                 probe_err);
+		}
+
+		if (rootvnode != NULLVP)
+			mp = rootvnode->v_mount;
+		if (mp != NULL)
+			snprintf(storage, sizeof(storage), "fs=%s fl=%x",
+			         mp->mnt_vtable ? mp->mnt_vtable->vfc_name : "?",
+			         mp->mnt_flag);
+		else
+			snprintf(storage, sizeof(storage), "fs=MISSING");
+
+		snprintf(dempsey_exec_pre, sizeof(dempsey_exec_pre),
+		         "%s p=%s", storage, probes);
+		{
+			char st[128];
+
+			ios7leo_root_file_summary(st, sizeof(st));
+			strlcat(dempsey_exec_pre, " ", sizeof(dempsey_exec_pre));
+			strlcat(dempsey_exec_pre, st, sizeof(dempsey_exec_pre));
+		}
+
+		printf("Dempsey: exec %s %s\n", init_program_name,
+		       dempsey_exec_pre);
+	}
+#endif
 	error = execve(p,&init_exec_args,retval);
 #if defined(BOARD_CONFIG_QSD8250_LEO)
     printf("Leo boot: init execve returned errno=%d (kernel result only)\n", error);
 #endif
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	snprintf(dempsey_exec_info, sizeof(dempsey_exec_info),
+	         "%s sg=%d ny=%d dl=%d mn=%d ia=%x cp=%d ce=%d rb='%.12s' ep='%.12s' rd=%x cd=%x ff=%x rv=%x rf=%x",
+	         dempsey_exec_pre, dempsey_exec_stage,
+	         dempsey_exec_namei_errno, dempsey_dylinker_result,
+	         dempsey_macho_namei_errno, dempsey_init_addr,
+	         dempsey_init_copyout_err, dempsey_init_readback_err,
+	         dempsey_init_readback, dempsey_exec_path, dempsey_exec_rdir,
+	         dempsey_exec_cdir, dempsey_exec_fdflags, dempsey_rootv,
+	         dempsey_rootv_flags);
+	if (error) {
+		extern void ios7leo_root_file_status(void);
+
+		printf("Dempsey: %s\n", dempsey_exec_info);
+		printf("Dempsey: init exec failed errno=%d\n", error);
+		ios7leo_root_file_status();
+	}
+#endif
 	if (error)
-		panic("Process 1 exec of %s failed, errno %d",
-		      init_program_name, error);
+		panic("Process 1 exec of %s failed, errno %d [%s]",
+		      init_program_name, error, dempsey_exec_info);
 }
 
 /*

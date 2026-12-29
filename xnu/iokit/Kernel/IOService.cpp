@@ -55,6 +55,7 @@
 #include <sys/errno.h>
 
 #include <machine/pal_routines.h>
+#include <machine/machine_routines.h>
 
 #define LOG kprintf
 //#define LOG IOLog
@@ -88,6 +89,7 @@ OSDefineMetaClassAndAbstractStructors(IONotifier, OSObject)
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 static IOPlatformExpert *	gIOPlatform;
+static int			gIOConfigThreadExitEvent = 0;
 static class IOPMrootDomain *	gIOPMRootDomain;
 const IORegistryPlane *		gIOServicePlane;
 const IORegistryPlane *		gIOPowerPlane;
@@ -107,6 +109,30 @@ const OSSymbol *		gIOPathMatchKey;
 const OSSymbol *		gIOMatchCategoryKey;
 const OSSymbol *		gIODefaultMatchCategoryKey;
 const OSSymbol *		gIOMatchedServiceCountKey;
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+extern "C" int gDempseyARMPEStage = -100;
+/* Stage of the IOBlockStorageDriver personality while matching the SD card:
+ * 1 = considered, 2 = category ok, 3 = matchPassive ok, 4 = module loaded,
+ * 5 = queued for probe, 6 = alloc ok, 7 = init ok, 8 = attach ok;
+ * negative = failure at that stage. */
+extern "C" int g_dempsey_match_stage = 0;
+extern "C" int dempsey_match_stage(void) { return g_dempsey_match_stage; }
+extern "C" unsigned int g_dempsey_match_gm = 0;
+extern "C" unsigned int dempsey_match_gm(void) { return g_dempsey_match_gm; }
+#define DEMPSEY_STAGE(obj, st) do { \
+    const OSString * _dcls = OSDynamicCast(OSString, (obj)); \
+    if (_dcls && _dcls->isEqualTo("AppleARMPE")) gDempseyARMPEStage = (st); \
+    if (_dcls && _dcls->isEqualTo("IOBlockStorageDriver")) g_dempsey_match_stage = (st); \
+} while (0)
+#else
+#define DEMPSEY_STAGE(obj, st) do { } while (0)
+#endif
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+extern "C" OSObject *dempsey_alloc_AppleARMCPU(void);
+extern "C" OSObject *dempsey_alloc_AppleARMIO(void);
+#endif
 
 const OSSymbol *		gIOMapperIDKey;
 const OSSymbol *		gIOUserClientClassKey;
@@ -576,6 +602,9 @@ void IOService::detach( IOService * provider )
 
 void IOService::registerService( IOOptionBits options )
 {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("registerService: %s\n", getName() ? getName() : getMetaClass()->getClassName());
+#endif
     char *		pathBuf;
     const char *	path;
     char *		skip;
@@ -656,6 +685,7 @@ void IOService::startMatching( IOOptionBits options )
 //    if( sync) LOG("OSKernelStackRemaining = %08x @ %s\n",
 //			OSKernelStackRemaining(), getName());
 
+    IOLog("startMatching: %s sync=%d needConfig=%d needWake=%d\n", this->getName() ? this->getName() : this->getMetaClass()->getClassName(), (int)sync, (int)needConfig, (int)needWake);
     if( needConfig) {
         needWake = (0 != (kIOServiceSyncPubState & __state[1]));
     }
@@ -702,8 +732,10 @@ void IOService::startMatching( IOOptionBits options )
                 assert_wait( (event_t) this/*&__state[1]*/, THREAD_UNINT);
 
             IOLockUnlock( gIOServiceBusyLock );
-            if( waitAgain)
+            if( waitAgain) {
+                IOLog("startMatching: %s waitAgain busy=%d\n", this->getName() ? this->getName() : this->getMetaClass()->getClassName(), (int)(__state[1] & kIOServiceBusyStateMask));
                 thread_block(THREAD_CONTINUE_NULL);
+            }
 
         } while( waitAgain );
     }
@@ -2710,6 +2742,8 @@ void IOService::probeCandidates( OSOrderedSet * matches )
             continue;
 	}
 
+        DEMPSEY_STAGE(match->getObject(gIOClassKey), 1);
+
 	props = 0;
 #if IOMATCHDEBUG
         debugFlags = getDebugFlags( match );
@@ -2736,6 +2770,8 @@ void IOService::probeCandidates( OSOrderedSet * matches )
                 continue;
 	    }
 
+            DEMPSEY_STAGE(match->getObject(gIOClassKey), 2);
+
             // create a copy now in case its modified during matching
             props = OSDictionary::withDictionary( match, match->getCount());
             if( 0 == props)
@@ -2744,7 +2780,11 @@ void IOService::probeCandidates( OSOrderedSet * matches )
 
 	    // check the nub matches
 	    if( false == matchPassive(props, kIOServiceChangesOK | kIOServiceClassDone))
+	    {
+		DEMPSEY_STAGE(props->getObject(gIOClassKey), -3);
 		continue;
+	    }
+            DEMPSEY_STAGE(props->getObject(gIOClassKey), 3);
 
             // Check to see if driver reloc has been loaded.
             needReloc = (false == gIOCatalogue->isModuleLoaded( match ));
@@ -2755,8 +2795,10 @@ void IOService::probeCandidates( OSOrderedSet * matches )
 #endif
                 // If reloc hasn't been loaded, exit;
                 // reprobing will occur after reloc has been loaded.
+                DEMPSEY_STAGE(props->getObject(gIOClassKey), -4);
                 continue;
 	    }
+            DEMPSEY_STAGE(props->getObject(gIOClassKey), 4);
 
             // reorder on family matchPropertyTable score.
             if( 0 == familyMatches)
@@ -2764,6 +2806,7 @@ void IOService::probeCandidates( OSOrderedSet * matches )
                         IOServiceOrdering, (void *) gIOProbeScoreKey );
             if( familyMatches)
                 familyMatches->setObject( props );
+            DEMPSEY_STAGE(props->getObject(gIOClassKey), 5);
 
         } while( false );
 
@@ -2802,19 +2845,39 @@ void IOService::probeCandidates( OSOrderedSet * matches )
                 inst = (IOService *) OSMetaClass::allocClassWithName( symbol);
     
                 if( !inst) {
-                    IOLog("Couldn't alloc class \"%s\"\n",
-                        symbol->getCStringNoCopy());
-                    continue;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+                    if (symbol && symbol->isEqualTo("AppleARMCPU")) {
+                        inst = (IOService *) dempsey_alloc_AppleARMCPU();
+                        if (inst) IOLog("Dempsey: AppleARMCPU direct alloc fallback succeeded\n");
+                    }
+                    if (symbol && symbol->isEqualTo("AppleARMIO")) {
+                        inst = (IOService *) dempsey_alloc_AppleARMIO();
+                        if (inst) IOLog("Dempsey: AppleARMIO direct alloc fallback succeeded\n");
+                    }
+#endif
+                    if (!inst) {
+                        DEMPSEY_STAGE(symbol, -6);
+                        if (symbol && symbol->isEqualTo("IOBlockStorageDriver"))
+                            g_dempsey_match_gm = (unsigned int)
+                                OSMetaClass::getMetaClassWithName(symbol);
+                        IOLog("Couldn't alloc class \"%s\" gm=%p\n",
+                            symbol->getCStringNoCopy(),
+                            symbol ? OSMetaClass::getMetaClassWithName(symbol) : 0);
+                        continue;
+                    }
                 }
+                DEMPSEY_STAGE(symbol, 6);
     
                 // init driver instance
                 if( !(inst->init( props ))) {
+                    DEMPSEY_STAGE(symbol, -7);
 #if IOMATCHDEBUG
                     if( debugFlags & kIOLogStart)
                         IOLog("%s::init fails\n", symbol->getCStringNoCopy());
 #endif
                     continue;
                 }
+                DEMPSEY_STAGE(symbol, 7);
                 if( __state[1] & kIOServiceSynchronousState)
                     inst->__state[1] |= kIOServiceSynchronousState;
     
@@ -2826,7 +2889,11 @@ void IOService::probeCandidates( OSOrderedSet * matches )
                 inst->setProperty( gIOMatchCategoryKey, (OSObject *) category );
                 // attach driver instance
                 if( !(inst->attach( this )))
+                {
+                        DEMPSEY_STAGE(symbol, -8);
                         continue;
+                }
+                DEMPSEY_STAGE(symbol, 8);
     
                 // pass in score from property table
                 score = familyMatches->orderObject( props );
@@ -2853,12 +2920,14 @@ void IOService::probeCandidates( OSOrderedSet * matches )
 
                 inst->detach( this );
                 if( 0 == newInst) {
+                    DEMPSEY_STAGE(symbol, -9);
 #if IOMATCHDEBUG
                     if( debugFlags & kIOLogProbe)
                         IOLog("%s::probe fails\n", symbol->getCStringNoCopy());
 #endif
                     continue;
                 }
+                DEMPSEY_STAGE(symbol, 9);
     
                 // save the score
                 newPri = OSNumber::withNumber( score, 32 );
@@ -2884,6 +2953,7 @@ void IOService::probeCandidates( OSOrderedSet * matches )
                 assert( startList );
                 if( startList)
                     startList->setObject( newInst );
+                DEMPSEY_STAGE(symbol, 10);
     
             } while( false );
 
@@ -2987,6 +3057,9 @@ void IOService::probeCandidates( OSOrderedSet * matches )
         _adjustBusy( adjBusy );
     unlockForArbitration();
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("probeCandidates: done\n");
+#endif
     if( startDict)
 	startDict->release();
 }
@@ -3000,10 +3073,14 @@ bool IOService::startCandidate( IOService * service )
 {
     bool		ok;
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("IOService::startCandidate: entering %s\n", service->getMetaClass()->getClassName());
+#endif
     ok = service->attach( this );
 
     if( ok)
     {
+	DEMPSEY_STAGE(service->getMetaClass()->getClassNameSymbol(), 11);
 	if (this != gIOResources)
 	{
 	    // stall for any nub resources
@@ -3019,7 +3096,14 @@ bool IOService::startCandidate( IOService * service )
 	if (kIOLogStart & gIOKitDebug)
 	    clock_get_uptime(&startTime);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        IOLog("IOService::startCandidate: starting %s\n", service->getMetaClass()->getClassName());
+#endif
         ok = service->start(this);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        IOLog("IOService::startCandidate: %s returned %d\n", service->getMetaClass()->getClassName(), (int)ok);
+#endif
+	DEMPSEY_STAGE(service->getMetaClass()->getClassNameSymbol(), 12);
 
 	if (kIOLogStart & gIOKitDebug)
 	{
@@ -3177,7 +3261,16 @@ void _IOConfigThread::configThread( void )
 
 void _IOConfigThread::free( void )
 {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    /* On this port thread_deallocate(current_thread()) followed by
+     * an infinite thread_block corrupts the scheduler.  Skip the
+     * deallocate; the thread never terminates anyway (it sleeps
+     * forever in main()), so the leaked reference is harmless.
+     */
+    IOLog("config: free() skipping thread_deallocate\n");
+#else
     thread_deallocate(current_thread());
+#endif
     OSObject::free();
 }
 
@@ -3239,8 +3332,14 @@ void IOService::doServiceMatch( IOOptionBits options )
 	    }
             unlockForArbitration();
 
-            if (keepGuessing && matches->getCount() && (kIOReturnSuccess == getResources()))
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+            IOLog("doServiceMatch: %s matches=%u keepGuessing=%d\n", this->getName() ? this->getName() : this->getMetaClass()->getClassName(), (unsigned)matches->getCount(), (int)keepGuessing);
+#endif
+            if (keepGuessing && matches->getCount() && (kIOReturnSuccess == getResources())) {
+                IOLog("doServiceMatch: %s probeCandidates begin\n", this->getName() ? this->getName() : this->getMetaClass()->getClassName());
                 probeCandidates( matches );
+                IOLog("doServiceMatch: %s probeCandidates done\n", this->getName() ? this->getName() : this->getMetaClass()->getClassName());
+            }
             else
                 matches->release();
         }
@@ -3256,6 +3355,9 @@ void IOService::doServiceMatch( IOOptionBits options )
             unlockForArbitration();
     }
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("doServiceMatch: %s exiting while loop, inactive=%d\n", this->getName() ? this->getName() : this->getMetaClass()->getClassName(), (int)(__state[0] & kIOServiceInactiveState));
+#endif
     if( (0 == (__state[0] & kIOServiceInactiveState))
      && (0 == (__state[1] & kIOServiceModuleStallState)) ) {
         deliverNotification( gIOMatchedNotification,
@@ -3275,15 +3377,42 @@ void IOService::doServiceMatch( IOOptionBits options )
     if (leo_role) ios7leo_match_note(8,leo_role,this,0,0,0,0,0,0,0);
 #endif
 /* IOS7LEO_MATCH_END */
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("doServiceMatch: %s done, busy adjusted\n", this->getName() ? this->getName() : this->getMetaClass()->getClassName());
+#endif
     _adjustBusy( -1 );
 /* IOS7LEO_MATCH_BEGIN */
 #if defined(BOARD_CONFIG_QSD8250_LEO)
     if (leo_role) ios7leo_match_note(9,leo_role,this,0,__state[1] & kIOServiceBusyStateMask,0,0,0,0,0);
 #endif
 /* IOS7LEO_MATCH_END */
-
+ 
     unlockForArbitration();
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("doServiceMatch: %s unlocked\n", this->getName() ? this->getName() : this->getMetaClass()->getClassName());
+#endif
 }
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+bool IOService::dempseyForceMatch( IOOptionBits options )
+{
+    bool need;
+    bool running;
+
+    lockForArbitration();
+    need = (0 != (__state[1] & kIOServiceNeedConfigState));
+    running = (0 != (__state[1] & kIOServiceConfigState));
+    unlockForArbitration();
+
+    if (!need || running)
+        return false;
+
+    _adjustBusy( 1 );
+    doServiceMatch( options );
+
+    return true;
+}
+#endif
 
 UInt32 IOService::_adjustBusy( SInt32 delta )
 {
@@ -3486,6 +3615,7 @@ void _IOConfigThread::main(void * arg, wait_result_t result)
     _IOServiceJob * job;
     IOService 	*   nub;
     bool	    alive = true;
+    bool	    tookJob;
     kern_return_t   kr;
     thread_precedence_policy_data_t precedence = { -1 };
 
@@ -3500,17 +3630,29 @@ void _IOConfigThread::main(void * arg, wait_result_t result)
 
 //	randomDelay();
 
-        semaphore_wait( gJobsSemaphore );
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        IOLog("config: waiting for job\n");
+#endif
+        {
+            AbsoluteTime deadline;
+            clock_interval_to_deadline( 100, kMillisecondScale, &deadline );
+            kr = semaphore_wait_deadline( gJobsSemaphore,
+                    ((uint64_t) deadline.hi << 32) | (uint64_t) deadline.lo );
+        }
 
 	IOTakeLock( gJobsLock );
-	job = (_IOServiceJob *) gJobs->getFirstObject();
-        job->retain();
-        gJobs->removeObject(job);
-	if( job) {
-	    gOutstandingJobs--;
-//	    gNumConfigThreads--;	// we're out of service
-	    gNumWaitingThreads--;	// we're out of service
-	}
+	job = NULL;
+        tookJob = false;
+        if( KERN_SUCCESS == kr ) {
+            job = (_IOServiceJob *) gJobs->getFirstObject();
+            if( job) {
+                job->retain();
+                gJobs->removeObject(job);
+                gOutstandingJobs--;
+                gNumWaitingThreads--;	// we're out of service
+                tookJob = true;
+            }
+        }
 	IOUnlock( gJobsLock );
 
 	if( job) {
@@ -3536,7 +3678,13 @@ void _IOConfigThread::main(void * arg, wait_result_t result)
 #endif
 /* IOS7LEO_MATCH_END */
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+                IOLog("config: doServiceMatch begin %s\n", nub->getName() ? nub->getName() : nub->getMetaClass()->getClassName());
+#endif
 		nub->doServiceMatch( job->options );
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+                IOLog("config: doServiceMatch returned %s\n", nub->getName() ? nub->getName() : nub->getMetaClass()->getClassName());
+#endif
 		break;
 
             default:
@@ -3545,29 +3693,85 @@ void _IOConfigThread::main(void * arg, wait_result_t result)
 		break;
             }
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+            const char * _nname = nub->getName() ? nub->getName() : nub->getMetaClass()->getClassName();
+            IOLog("config: releasing nub %s\n", _nname);
+#endif
 	    nub->release();
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+            IOLog("config: nub released %s\n", _nname);
+#endif
             job->release();
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+            IOLog("config: job released %s\n", _nname);
+#endif
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+            IOLog("config: alive check begin %s\n", _nname);
+#endif
             IOTakeLock( gJobsLock );
 	    alive = (gOutstandingJobs > gNumWaitingThreads);
-	    if( alive)
-		gNumWaitingThreads++;	// back in service
-//		gNumConfigThreads++;
-	    else {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+            IOLog("config: alive=%d outstanding=%d waiting=%d threads=%d\n", (int)alive, gOutstandingJobs, gNumWaitingThreads, gNumConfigThreads);
+#endif
+	    if( alive) {
+                if( tookJob)
+		    gNumWaitingThreads++;	// back in service
+            } else {
+                if( !tookJob)
+                    gNumWaitingThreads--;	// drop timed-out idle thread
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+                IOLog("config: decrementing thread count (was %d)\n", gNumConfigThreads);
+#endif
                 if( 0 == --gNumConfigThreads) {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+                    IOLog("config: last thread, waking waiters\n");
+#endif
 //                    IOLog("MATCH IDLE\n");
                     IOLockWakeup( gJobsLock, (event_t) &gNumConfigThreads, /* one-thread */ false );
                 }
             }
             IOUnlock( gJobsLock );
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+            IOLog("config: unlocked, alive=%d\n", (int)alive);
+#endif
 	}
 
     } while( alive );
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("config: loop exited, terminating\n");
+#endif
     if( gIOKitDebug & kIOLogConfig)
         LOG("config(%p): terminating\n", IOThreadSelf() );
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("config: before self->release\n");
+#endif
     self->release();
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("config: self released; sleeping forever\n");
+#endif
+    /*
+     * Do not return from this kernel thread's continuation: on this port the
+     * "terminate on return" path (Call_continuation -> thread_terminate) does
+     * not reliably complete and hangs the device.  The thread's accounting has
+     * already been decremented above, so waitMatchIdle() still observes this
+     * thread as gone; keep the (now detached) thread blocked forever.
+     */
+    ml_set_interrupts_enabled(TRUE);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("config: pre_sleep irqs=%d\n", ml_get_interrupts_enabled());
+#endif
+    for (;;) {
+        /*
+         * Wait without a deadline.  A timed wait made this thread wake up
+         * once a second just to print a heartbeat, which flooded the panel
+         * console and kept the CPU out of its idle state for no reason.
+         */
+        assert_wait( (event_t) &gIOConfigThreadExitEvent, THREAD_UNINT );
+        thread_block(THREAD_CONTINUE_NULL);
+    }
 }
 
 IOReturn IOService::waitMatchIdle( UInt32 msToWait )
@@ -3578,6 +3782,9 @@ IOReturn IOService::waitMatchIdle( UInt32 msToWait )
     AbsoluteTime    deadline;
 
     IOLockLock( gJobsLock );
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("waitMatchIdle: enter threads=%d\n", gNumConfigThreads);
+#endif
     do {
         wait = (0 != gNumConfigThreads);
         if( wait) {
@@ -3596,6 +3803,9 @@ IOReturn IOService::waitMatchIdle( UInt32 msToWait )
         }
     } while( wait && (waitResult != THREAD_TIMED_OUT));
 	IOLockUnlock( gJobsLock );
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("waitMatchIdle: exit result=%d\n", waitResult);
+#endif
 
     if( waitResult == THREAD_TIMED_OUT)
         return( kIOReturnTimeout );
@@ -3612,6 +3822,12 @@ void _IOServiceJob::pingConfig( _IOServiceJob * job )
 
     IOTakeLock( gJobsLock );
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("pingConfig: job type=%d nub=%s outstanding=%d waiting=%d threads=%d\n",
+          job->type,
+          job->nub->getName() ? job->nub->getName() : job->nub->getMetaClass()->getClassName(),
+          gOutstandingJobs + 1, gNumWaitingThreads, gNumConfigThreads);
+#endif
     gOutstandingJobs++;
     gJobs->setLastObject( job );
 
@@ -3630,6 +3846,9 @@ void _IOServiceJob::pingConfig( _IOServiceJob * job )
     job->release();
 
     if( create) {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        IOLog("pingConfig: creating config thread (threads=%d)\n", gNumConfigThreads);
+#endif
         if( gIOKitDebug & kIOLogConfig)
             LOG("config(%d): creating\n", gNumConfigThreads - 1);
         _IOConfigThread::configThread();
@@ -4089,6 +4308,9 @@ bool IOService::syncNotificationHandler(
 IOService * IOService::waitForMatchingService( OSDictionary * matching,
 						uint64_t timeout)
 {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("waitForMatchingService: enter timeout=%llu\n", (unsigned long long) timeout);
+#endif
     IONotifier *	notify = 0;
     // priority doesn't help us much since we need a thread wakeup
     SInt32		priority = 0;
@@ -4130,12 +4352,18 @@ IOService * IOService::waitForMatchingService( OSDictionary * matching,
     if (notify)
         notify->remove();	// dequeues
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("waitForMatchingService: exit result=%p\n", result);
+#endif
     return( result );
 }
 
 IOService * IOService::waitForService( OSDictionary * matching,
 					mach_timespec_t * timeout )
 {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("waitForService: enter caller=%p\n", __builtin_return_address(0));
+#endif
     IOService * result;
     uint64_t    timeoutNS;
 

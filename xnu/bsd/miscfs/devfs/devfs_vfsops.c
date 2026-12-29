@@ -127,6 +127,8 @@ devfs_init(__unused struct vfsconf *vfsp)
 		    UID_ROOT, GID_WHEEL, 0666, "zero");
     devfs_make_node(makedev(6, 0), DEVFS_CHAR, 
 		    UID_ROOT, GID_WHEEL, 0600, "klog");
+    devfs_make_node(makedev(16, 0), DEVFS_CHAR,
+		    UID_ROOT, GID_WHEEL, 0666, "fb0");
 
 #if  FDESC
     devfs_fdesc_init();

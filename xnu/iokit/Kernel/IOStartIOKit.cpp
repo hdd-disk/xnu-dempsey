@@ -30,6 +30,8 @@
 
 #include <libkern/c++/OSUnserialize.h>
 #include <libkern/c++/OSKext.h>
+#include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSSymbol.h>
 #include <libkern/version.h>
 #include <IOKit/IORegistryEntry.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -49,6 +51,16 @@
 
 #include "IOKitKernelInternal.h"
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+extern "C" int gDempseyAppleARMPECtorRan;
+extern "C" int gDempseyARMCPUctorRan;
+extern "C" unsigned int g_dempsey_startio_meta = 0;
+#endif
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+#include "../Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleARMPE.h"
+#endif
+
 extern "C" {
 
 extern void OSlibkernInit (void);
@@ -65,12 +77,15 @@ void IOKitInitializeTime( void )
 	t.tv_sec = 2;
 	t.tv_nsec = 0;
 
+	IOLog("Dempsey: IOKitInitializeTime: waiting for IORTC\n");
 	IOService::waitForService(IOService::resourceMatching("IORTC"), &t );
+	IOLog("Dempsey: IOKitInitializeTime: wait done\n");
 #if defined(__i386__) || defined(__x86_64__)
 	IOService::waitForService(IOService::resourceMatching("IONVRAM"), &t );
 #endif
 
     clock_initialize_calendar();
+	IOLog("Dempsey: IOKitInitializeTime: calendar done\n");
 }
 
 void IOKitResetTime( void )
@@ -155,6 +170,36 @@ void StartIOKit( void * p1, void * p2, void * p3, void * p4 )
     IOLibInit(); 
     OSlibkernInit();
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    {
+        const OSSymbol * _s = OSSymbol::withCString("IOMedia");
+        g_dempsey_startio_meta = _s ?
+            (unsigned int) OSMetaClass::getMetaClassWithName(_s) : 0;
+        if (_s) _s->release();
+    }
+#endif
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    {
+        OSKext * k = OSKext::lookupKextWithIdentifier("__kernel__");
+        IOLog("Dempsey: __kernel__ kext = %p\n", k);
+    }
+#endif
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("Dempsey: AppleARMPE ctor ran = %d\n", gDempseyAppleARMPECtorRan);
+    IOLog("Dempsey: AppleARMCPU ctor ran = %d\n", gDempseyARMCPUctorRan);
+    {
+        const char * _names[] = { "AppleARMCPU", "DempseyPlatformExpert", "AppleARMIO", "AppleARMPE" };
+        int _i;
+        for (_i = 0; _i < 4; _i++) {
+            const OSSymbol * _s = OSSymbol::withCString(_names[_i]);
+            IOLog("Dempsey: %s meta at StartIOKit = %p\n",
+                _names[_i], _s ? OSMetaClass::getMetaClassWithName(_s) : 0);
+            if (_s) _s->release();
+        }
+    }
+#endif
+
     rootNub = new IOPlatformExpertDevice;
 
     if( rootNub && rootNub->initWithArgs( p1, p2, p3, p4)) {
@@ -167,9 +212,20 @@ void StartIOKit( void * p1, void * p2, void * p3, void * p4 )
             record_startup_extensions_function();
         }
 
+        /* On Dempsey the synchronous path avoids a deadlock where the
+         * bootstrap thread blocks in adjustBusy(1) waiting for the root
+         * nub's arbitration lock, which is held by the config thread that
+         * is busy running the initial matching.  kIOServiceSynchronous
+         * makes registerService() run the matching inline on this thread.
+         */
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        rootNub->registerService(kIOServiceSynchronous);
+        IOLog("Dempsey: rootNub->registerService(kIOServiceSynchronous) returned\n");
+#else
         rootNub->registerService();
+#endif
 
-#if !NO_KEXTD
+#if !NO_KEXTD && !defined(BOARD_CONFIG_MSM8226_DEMPSEY)
        /* Add a busy count to keep the registry busy until kextd has
         * completely finished launching. This is decremented when kextd
         * messages the kernel after the in-kernel linker has been

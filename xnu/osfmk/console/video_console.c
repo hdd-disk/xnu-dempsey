@@ -373,6 +373,18 @@ gc_enable( boolean_t enable )
 	uint32_t buffer_size = 0;
 	spl_t s;
 
+	/*
+	 * The ops table only exists after initialize_screen() has been handed
+	 * a real frame buffer.  vcattach() reaches this point through
+	 * initialize_screen(NULL, ...) on boards that never call it with one
+	 * (their console writes into the panel itself), and the screen reset
+	 * below would then call gc_update_color() with a NULL ops entry.
+	 * There is nothing to enable in that case: no buffer, no ops, and
+	 * vcputc() ignores output while gc_initialized is FALSE anyway.
+	 */
+	if ( !gc_initialized )
+		return;
+
 	if ( enable == FALSE )
 	{
 		// only disable console output if it goes to the graphics console

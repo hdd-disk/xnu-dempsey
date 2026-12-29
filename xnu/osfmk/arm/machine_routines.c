@@ -324,6 +324,17 @@ kern_return_t ml_processor_register(cpu_id_t cpu_id,
     data->cpu_id = cpu_id;
     *processor_out = master_processor;
     *ipi_handler = NULL; /* UP has no supported target-IPI transport. */
+#elif defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    /* Dempsey is also a single already-bootstrapped CPU.  The IOKit CPU
+     * driver only needs the existing Mach processor; there is no secondary
+     * CPU or IPI transport to create here. */
+    if (!processor_out || !ipi_handler ||
+        master_processor == PROCESSOR_NULL)
+        return KERN_INVALID_ARGUMENT;
+    *processor_out = master_processor;
+    *ipi_handler = NULL;
+    kprintf("Dempsey: ml_processor_register -> master_processor %p\n",
+        master_processor);
 #endif
     return KERN_SUCCESS;
 }

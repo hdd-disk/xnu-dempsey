@@ -202,7 +202,7 @@ uint32_t virt_begin, virt_end;  /* Virtual Address Space. */
 uint32_t avail_start, vm_first_phys;
 vm_page_t commpage;
 
-#if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO
+#if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO || BOARD_CONFIG_MSM8226_DEMPSEY
 /* PC lab compatibility alias for original iOS 7 ARMv7 userspace. */
 #define IOS7LAB_COMMPAGE_ALIAS 0xFFFF4000U
 #endif
@@ -1305,6 +1305,20 @@ pmap_flush_tlbs(pmap_t  pmap, vm_map_offset_t startv, vm_map_offset_t endv)
             /* xxx broadcast IPI to all other CPUs to flush */
         }
     }
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    {
+        static int dempsey_pflush_reports;
+
+        if ((unsigned)startv == 0x1000 && dempsey_pflush_reports < 3) {
+            dempsey_pflush_reports++;
+            printf("Dempsey: pflush pm=%p k=%d ttb=%x ttbr=%x self=%d start=%x l1s=%x\n",
+                    pmap, (pmap == kernel_pmap), (unsigned)ttb,
+                    (unsigned)armreg_ttbr_read(), flush_self,
+                    (unsigned)startv, (unsigned)pmap->pm_l1_size);
+        }
+    }
+#endif
 
     /*
      * Flush local tlb if required.
@@ -2507,6 +2521,20 @@ void pmap_switch(pmap_t new_pmap)
     if (new_pmap == kernel_pmap)
         goto switch_return;
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    {
+        static int dempsey_pswitch_reports;
+
+        if (dempsey_pswitch_reports < 16) {
+            dempsey_pswitch_reports++;
+            printf("Dempsey: pswitch new=%p l1=%x cur=%p ttbr=%x\n",
+                   new_pmap, (unsigned)new_pmap->pm_l1_phys,
+                   current_cpu_datap()->user_pmap,
+                   (unsigned)armreg_ttbr_read());
+        }
+    }
+#endif
+
     /*
      * Switch it if needed.
      */
@@ -2519,6 +2547,18 @@ void pmap_switch(pmap_t new_pmap)
         current_cpu_datap()->user_pmap = new_pmap;
         arm_set_context_id(new_pmap->pm_asid & 0xFF);
         arm_context_switch(new_pmap->pm_l1_phys);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        {
+            static int dempsey_pswitch2_reports;
+
+            if (dempsey_pswitch2_reports < 16) {
+                dempsey_pswitch2_reports++;
+                printf("Dempsey: pswitch done ttbr=%x l1=%x\n",
+                       (unsigned)armreg_ttbr_read(),
+                       (unsigned)new_pmap->pm_l1_phys);
+            }
+        }
+#endif
     }
 
     /*
@@ -2652,6 +2692,7 @@ extern long __stack_chk_guard[];
  */
 void pmap_bootstrap(__unused uint64_t msize, vm_offset_t * __first_avail, __unused unsigned int kmapsize)
 {
+    extern void PE_early_puts(char *);
     /*
      * Set the first virtual address we can use. 
      */
@@ -2669,7 +2710,7 @@ void pmap_bootstrap(__unused uint64_t msize, vm_offset_t * __first_avail, __unus
     vm_first_phys = first_avail;
     avail_start = first_avail;
 
-    kprintf("pmap_bootstrap: physical region 0x%08x - 0x%08x\n", first_avail, avail_end);
+    PE_early_puts("pmap_bootstrap: physical region\n");
 
     /*
      * Set NPVhash defaults.
@@ -2682,17 +2723,21 @@ void pmap_bootstrap(__unused uint64_t msize, vm_offset_t * __first_avail, __unus
     } else {
         npvhash = NPVHASH;
     }
-    printf("npvhash=%d\n", npvhash);
+    PE_early_puts("npvhash set\n");
 
     /*
      * ASID initialization.
      */
+    PE_early_puts("pmap_bootstrap: asid init\n");
     pmap_asid_initialize_kernel(kernel_pmap);
+    PE_early_puts("pmap_bootstrap: asid done\n");
 
     /*
      * Initialize kernel pmap.
      */
+    PE_early_puts("pmap_bootstrap: static init\n");
     pmap_static_init();
+    PE_early_puts("pmap_bootstrap: static done\n");
 #if BOARD_CONFIG_QSD8250_LEO
     leo_boot_seed_linear(msize);
 #endif
@@ -2845,7 +2890,7 @@ void pmap_create_sharedpage(void)
      * Memset it.
      */
     memset((void *) _COMM_PAGE_BASE_ADDRESS, 0x00, PAGE_SIZE);
-#if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO
+#if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO || BOARD_CONFIG_MSM8226_DEMPSEY
     /* Retain the control ABI at 0x40000000 and expose the same data read-only
      * at the address used by the original iOS 7 dyld. Offset 0x90 remains
      * zero: Cortex-A8 must take mach_absolute_time's syscall fallback,
@@ -3089,6 +3134,37 @@ void pmap_expand_ttb(pmap_t map, vm_offset_t expansion_size)
 }
 
 /**
+ * pmap_publish_entry
+ *
+ * Publish a translation table entry to the point of coherency.
+ *
+ * The Cortex-A7 hardware table walk reads the translation tables through the
+ * data cache when TTBR0 marks the walk cacheable, which this kernel does
+ * (IRGN=RGN=write-back).  The kernel's own mapping of the tables comes from
+ * the boot linear map, whose cacheability is not guaranteed to match, so a
+ * plain store can leave the walker reading the stale line it cached when it
+ * took the fault that caused this update.  Read the authoritative value,
+ * drop whatever the cache holds, re-store it and clean it out to memory: the
+ * entry is then visible to the walker whether the store is cacheable or not.
+ */
+static void
+pmap_publish_entry(pt_entry_t *entry)
+{
+    volatile uint32_t *ep = (volatile uint32_t *)entry;
+    uint32_t value;
+
+    if (entry == NULL)
+        return;
+
+    value = *ep;
+    __asm__ __volatile__("mcr p15, 0, %0, c7, c6, 1" :: "r"(ep) : "memory");
+    __asm__ __volatile__("dsb sy" ::: "memory");
+    *ep = value;
+    __asm__ __volatile__("mcr p15, 0, %0, c7, c14, 1" :: "r"(ep) : "memory");
+    __asm__ __volatile__("dsb sy" ::: "memory");
+}
+
+/**
  * pmap_expand
  *
  * Expand the address space of the current physical map.
@@ -3145,6 +3221,21 @@ void pmap_expand(pmap_t map, vm_offset_t v)
      * Overwrite the old L1 mapping in this region with a fresh L1 descriptor.
      */
     *tte = ((page->phys_page << PAGE_SHIFT) & L1_PTE_ADDR_MASK) | L1_TYPE_PTE;
+    pmap_publish_entry((pt_entry_t *)tte);
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    {
+        static int dempsey_pexpand_reports;
+
+        if ((unsigned)v == 0x1000 && dempsey_pexpand_reports < 3) {
+            dempsey_pexpand_reports++;
+            printf("Dempsey: pexpand v=%x tte=%x l2pa=%x l1=%x k=%d\n",
+                    (unsigned)v, (unsigned)*tte,
+                    (unsigned)(page->phys_page << PAGE_SHIFT),
+                    (unsigned)map->pm_l1_phys, (map == kernel_pmap));
+        }
+    }
+#endif
 
     /*
      * Flush the TLBs since we updated the page tables.
@@ -3187,6 +3278,21 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
         kprintf("pmap_enter_options: low address 0x%08X is invalid for pmap %p\n", va, pmap);
         return KERN_INVALID_ARGUMENT;
     }
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    {
+        static int dempsey_penter_in_reports;
+
+        if ((unsigned)va == 0x1000 && dempsey_penter_in_reports < 4) {
+            dempsey_penter_in_reports++;
+            printf("Dempsey: penter-in va=%x pa=%x prot=%x ft=%x pm=%p k=%d l1=%x l1s=%x ttbr=%x l1e=%x\n",
+                    (unsigned)va, (unsigned)pa, (unsigned)prot, (unsigned)fault_type,
+                    pmap, (pmap == kernel_pmap), (unsigned)pmap->pm_l1_phys,
+                    (unsigned)pmap->pm_l1_size, (unsigned)armreg_ttbr_read(),
+                    (unsigned)*(uint32_t *)pmap_tte(pmap, va));
+        }
+    }
+#endif
 
     pvh_new = PV_HASHED_ENTRY_NULL;
 
@@ -3239,7 +3345,7 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
 
         if (va == _COMM_PAGE_BASE_ADDRESS)
             template_pte |= L2_ACCESS_USER;
-#if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO
+#if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO || BOARD_CONFIG_MSM8226_DEMPSEY
         if (pmap == kernel_pmap && va == IOS7LAB_COMMPAGE_ALIAS)
             template_pte |= L2_ACCESS_USER | L2_ACCESS_APX | L2_NX_BIT;
 #endif
@@ -3262,6 +3368,7 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
         }
 
         *(uint32_t *) pte = template_pte;
+        pmap_publish_entry((pt_entry_t *)pte);
 
         /*
          * The work here is done, the PTE will now have new permissions. Flush the TLBs for the
@@ -3290,6 +3397,7 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
             pv_h = pai_to_pvh(pai);
 
             *(uint32_t *) pte = 0;
+            pmap_publish_entry((pt_entry_t *)pte);
 
             if (!pmap_valid_page(pa))
                 goto EnterPte;
@@ -3431,7 +3539,7 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
      */
     if (va == _COMM_PAGE_BASE_ADDRESS)
         template_pte |= L2_ACCESS_USER;
-#if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO
+#if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO || BOARD_CONFIG_MSM8226_DEMPSEY
     if (pmap == kernel_pmap && va == IOS7LAB_COMMPAGE_ALIAS)
         template_pte |= L2_ACCESS_USER | L2_ACCESS_APX | L2_NX_BIT;
 #endif
@@ -3442,6 +3550,21 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
     template_pte |= pmap_get_cache_attributes(pa);
 
     *(uint32_t *) pte = template_pte;
+    pmap_publish_entry((pt_entry_t *)pte);
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    {
+        static int dempsey_penter_reports;
+
+        if ((unsigned)va == 0x1000 && dempsey_penter_reports < 3) {
+            dempsey_penter_reports++;
+            printf("Dempsey: penter va=%x pa=%x pte=%x pm=%p k=%d l1=%x l1e=%x\n",
+                    (unsigned)va, (unsigned)pa, template_pte, pmap,
+                    (pmap == kernel_pmap), (unsigned)pmap->pm_l1_phys,
+                    *(uint32_t *)pmap_tte(pmap, va));
+        }
+    }
+#endif
 
     /* 
      * Unlock the pv. (if it is managed by us)
@@ -3867,7 +3990,6 @@ void pmap_remove(pmap_t map, vm_offset_t sva, vm_offset_t eva)
 pmap_t pmap_create(ledger_t ledger, vm_map_size_t size, __unused boolean_t is_64bit)
 {
     pmap_t our_pmap;
-    vm_page_t new_l1;
 
     /*
      * Some necessary requisites.
@@ -3901,17 +4023,37 @@ pmap_t pmap_create(ledger_t ledger, vm_map_size_t size, __unused boolean_t is_64
         pmap_asid_initialize(our_pmap);
 
     /*
-     * Grab a new page and set the new L1 region.
+     * Grab a new L1 region.
+     *
+     * The ARMv7 short-descriptor TTBR0 register only holds the
+     * translation table base address in bits [31:14]; the low bits are
+     * ASID and cache attributes. The L1 table must therefore be 16kB
+     * aligned, which a single page from the page allocator is not
+     * guaranteed to be. Allocate a physically contiguous 16kB block,
+     * aligned to its size, so the address the MMU walks is the same one
+     * we populate here.
      */
-    new_l1 = pmap_grab_page(our_pmap);
-    our_pmap->pm_l1_phys = new_l1->phys_page << PAGE_SHIFT;
-    our_pmap->pm_l1_virt = phys_to_virt(new_l1->phys_page << PAGE_SHIFT);
-    bzero((void *)phys_to_virt(new_l1->phys_page << PAGE_SHIFT), PAGE_SIZE);
+    {
+        kern_return_t kr;
+        vm_page_t pages;
+
+        kr = cpm_allocate(L1_SIZE, &pages, 0, (L1_SIZE / PAGE_SIZE) - 1, FALSE, KMA_LOMEM);
+        if (kr != KERN_SUCCESS)
+            panic("pmap_create: allocating the new L1 failed (%d)", kr);
+
+        our_pmap->pm_l1_phys = pages->phys_page << PAGE_SHIFT;
+        our_pmap->pm_l1_virt = phys_to_virt(our_pmap->pm_l1_phys);
+        bzero((void *)our_pmap->pm_l1_virt, L1_SIZE);
+
+        OSAddAtomic((L1_SIZE >> PAGE_SHIFT), &inuse_ptepages_count);
+        OSAddAtomic((L1_SIZE >> PAGE_SHIFT), &alloc_ptepages_count);
+    }
 
     /*
-     * New pmaps have 4096 bytes of TTB area.
+     * The full 16kB L1 table is present. The TTBCR split still limits
+     * user pmaps to the first 1GB of address space.
      */
-    our_pmap->pm_l1_size = PAGE_SIZE;
+    our_pmap->pm_l1_size = L1_SIZE;
 
     /*
      * Done.

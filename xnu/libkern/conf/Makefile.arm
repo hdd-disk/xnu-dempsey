@@ -2,7 +2,8 @@
 #BEGIN	Machine dependent Makefile fragment for i386
 ######################################################################
 
-OSAtomic.o_SFLAGS_ADD += -no-integrated-as
+# OSAtomic.o_SFLAGS_ADD += -no-integrated-as
+# (the standalone assembler is gone; the integrated one is used)
 
 ######################################################################
 #END	Machine dependent Makefile fragment for i386

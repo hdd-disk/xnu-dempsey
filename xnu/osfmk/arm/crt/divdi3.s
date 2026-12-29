@@ -19,10 +19,10 @@ EnterARM(__divdi3)
    * args = 0, pretend = 0, frame = 0
    * frame_needed = 1, uses_anonymous_args = 0
    */
-  stmfd  sp!, {r4, r5, r7, lr}
+  stmdb  sp!, {r4, r5, r7, lr}
   mov  r4, r3, asr #31
   add  r7, sp, #8
-  stmfd  sp!, {r10, r11}
+  stmdb  sp!, {r10, r11}
   mov  r10, r1, asr #31
   sub  sp, sp, #8
   mov  r11, r10
@@ -45,5 +45,5 @@ EnterARM(__divdi3)
   subs  r0, r0, r2
   sbc  r1, r1, r3
   sub  sp, r7, #16
-  ldmfd  sp!, {r10, r11}
-  ldmfd  sp!, {r4, r5, r7, pc}
+  ldmia  sp!, {r10, r11}
+  ldmia  sp!, {r4, r5, r7, pc}

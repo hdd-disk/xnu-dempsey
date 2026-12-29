@@ -11,6 +11,7 @@ iokit/Kernel/IOHibernateIO.cpp                        optional iokitcpp
 iokit/Drivers//KernelBuiltIn/ARM/AppleARMPlatform/AppleARMCPU.cpp       optional iokitcpp
 iokit/Drivers//KernelBuiltIn/ARM/AppleARMPlatform/AppleARMIO.cpp        optional iokitcpp
 iokit/Drivers//KernelBuiltIn/ARM/AppleARMPlatform/AppleARMPE.cpp        optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleMSMSDCC.cpp       optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LabDisplay.cpp     optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LabPointer.cpp     optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LabHIDTouch.cpp    optional iokitcpp
@@ -34,6 +35,7 @@ iokit/Families/IONVRAM/IONVRAMController.cpp          optional iokitcpp
 # Original Apple block storage and genuine RealView SD transport
 iokit/Kernel/Storage/IOBlockStorageDevice.cpp optional iokitcpp
 iokit/Kernel/Storage/IOBlockStorageDriver.cpp optional iokitcpp
+iokit/Kernel/Storage/IOApplePartitionScheme.cpp optional iokitcpp
 iokit/Kernel/Storage/IOFDiskPartitionScheme.cpp optional iokitcpp
 iokit/Kernel/Storage/IOMedia.cpp optional iokitcpp
 iokit/Kernel/Storage/IOMediaBSDClient.cpp optional iokitcpp
@@ -45,4 +47,5 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LabPL181.cpp optional iokit
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LeoSDCC2.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LeoHFSFile.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/leo_sdcc.c standard
-iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/fat_locator.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/leo_cow.c standard
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/hfs_locator.c standard

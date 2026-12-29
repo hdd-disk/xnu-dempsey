@@ -47,7 +47,7 @@ _memcpy:		/* void *memcpy(void *dest, const void *src, size_t len); */
 	bxeq	lr
 
 	/* save r0 (return value), r4 (scratch), and r5 (scratch) */
-	stmfd	sp!, { r0, r4, r5, r7, lr }
+	stmdb	sp!, { r0, r4, r5, r7, lr }
 	add	r7, sp, #12
 	
 	/* check for overlap. r3 <- distance between src & dest */
@@ -76,7 +76,7 @@ Lnormalforwardcopy:
 
 Lmorethan64_aligned:
 	/* save some more registers to use in the copy */
-	stmfd	sp!, { r6, r8, r10, r11 }
+	stmdb	sp!, { r6, r8, r10, r11 }
 
 	/* pre-subtract 64 from the len counter to avoid an extra compare in the loop */
 	sub		r2, r2, #64
@@ -97,7 +97,7 @@ L64loop:
 	bge		L64loop
 
 	/* restore the scratch registers we just saved */
-	ldmfd	sp!, { r6, r8, r10, r11 }
+	ldmia	sp!, { r6, r8, r10, r11 }
 
 	/* fix up the len counter (previously subtracted an extra 64 from it) and test for completion */
 	adds	r2, r2, #64
@@ -241,7 +241,7 @@ Loverlap_srclower:
 	/* 64 byte reverse block copy, src and dest aligned */
 Lmorethan64_aligned_reverse:
 	/* save some more registers to use in the copy */
-	stmfd	sp!, { r6, r8, r10, r11 }
+	stmdb	sp!, { r6, r8, r10, r11 }
 
 	/* pre-subtract 64 from the len counter to avoid an extra compare in the loop */
 	sub		r2, r2, #64
@@ -262,7 +262,7 @@ L64loop_reverse:
 	bge		L64loop_reverse
 
 	/* restore the scratch registers we just saved */
-	ldmfd	sp!, { r6, r8, r10, r11 }
+	ldmia	sp!, { r6, r8, r10, r11 }
 
 	/* fix up the len counter (previously subtracted an extra 64 from it) and test for completion */
 	adds	r2, r2, #64
@@ -400,5 +400,5 @@ Lalign3_forward_loop:
 	b		Lbytewise2
 
 Lexit:
-	ldmfd	sp!, {r0, r4, r5, r7, pc}
+	ldmia	sp!, {r0, r4, r5, r7, pc}
 

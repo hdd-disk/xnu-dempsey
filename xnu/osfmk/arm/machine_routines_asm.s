@@ -119,10 +119,10 @@ astloop:
     ldr     r1, [r12, MACHINE_THREAD_CPU_DATA]
     ldr     r0, [r1, CPU_PENDING_AST]
 
-    stmfd   sp!,{r0,r2,r7,lr}
+    stmdb   sp!,{r0,r2,r7,lr}
     bl      _get_preemption_level
     cmp     r0, #0
-    ldmfd   sp!,{r0,r2,r7,lr}
+    ldmia   sp!,{r0,r2,r7,lr}
 
     bne     enable_interrupts
 
@@ -130,11 +130,11 @@ astloop:
     cmp     r0, #0
     beq     enable_interrupts
 
-    stmfd   sp!,{r0-r7,lr}
+    stmdb   sp!,{r0-r7,lr}
     movs    r0, #7
     movs    r1, #0
     blx     _ast_taken
-    ldmfd   sp!,{r0-r7,lr}
+    ldmia   sp!,{r0-r7,lr}
 
     b       astloop
 
@@ -232,23 +232,23 @@ __preempt:
 #if defined(BOARD_CONFIG_QSD8250_LEO)
     /* Keep the entry control state across the normal C AST return. Four
      * words preserve stack alignment and callee-saved r4/r7 as well as LR. */
-    stmfd   sp!,{r3,r4,r7,lr}
+    stmdb   sp!,{r3,r4,r7,lr}
     add     r7, sp, #8
     mov     r0, #7
     mov     r1, #1
     blx     _ast_taken
-    ldmfd   sp!,{r3,r4,r7,lr}
+    ldmia   sp!,{r3,r4,r7,lr}
     msr     cpsr_c, r3
     bx      lr
 #else
     /* Reenable interrupts */
     cpsie   f
-    stmfd   sp!,{r7,lr}
+    stmdb   sp!,{r7,lr}
     add     r7, sp, #8
     mov     r0, #7
     mov     r1, #1
     blx     _ast_taken
-    ldmfd   sp!,{r7,lr}
+    ldmia   sp!,{r7,lr}
     bx      lr
 #endif
 

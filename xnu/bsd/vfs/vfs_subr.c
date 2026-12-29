@@ -963,7 +963,7 @@ vfs_rootmountalloc_internal(struct vfstable *vfsp, const char *devname)
 	mp->mnt_vtable = vfsp;
 	mp->mnt_op = vfsp->vfc_vfsops;
 	mp->mnt_flag = MNT_RDONLY | MNT_ROOTFS;
-#if defined(BOARD_CONFIG_QSD8250_LEO)
+#if defined(BOARD_CONFIG_QSD8250_LEO) || defined(BOARD_CONFIG_MSM8226_DEMPSEY)
     {
         extern int ios7leo_cow_root_writable(unsigned,unsigned);
         if(ios7leo_cow_root_writable((unsigned)major(rootdev),(unsigned)minor(rootdev))) {
@@ -1035,6 +1035,16 @@ vfs_rootmountalloc(const char *fstypename, const char *devname, mount_t *mpp)
  */
 extern int (*mountroot)(void);
 
+/*
+ * Remember why the last root mount attempt failed.  vfs_mountroot() can
+ * only report "no filesystem could mount the root" (ENODEV) to its caller,
+ * which hides the error of the filesystem that actually refused the volume.
+ * A board that panics on a failed root mount needs that error, so it is
+ * kept here for the panic path.
+ */
+int vfs_last_mountroot_error = 0;
+const char *vfs_last_mountroot_fs = "";
+
 int
 vfs_mountroot(void)
 {
@@ -1047,6 +1057,9 @@ vfs_mountroot(void)
 	int	error;
 	mount_t mp;
 	vnode_t	bdevvp_rootvp;
+
+	vfs_last_mountroot_error = 0;
+	vfs_last_mountroot_fs = "";
 
 	if (mountroot != NULL) {
 		/*
@@ -1177,6 +1190,8 @@ fail:
 		
 		if (error != EINVAL)
 			printf("%s_mountroot failed: %d\n", vfsp->vfc_name, error);
+		vfs_last_mountroot_error = error;
+		vfs_last_mountroot_fs = vfsp->vfc_name;
 	}
 	return (ENODEV);
 }

@@ -1262,6 +1262,13 @@ private:
     APPLE_KEXT_COMPATIBILITY_VIRTUAL
     void doServiceTerminate( IOOptionBits options );
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    /* Run a queued config job in the caller's thread.  Returns false when
+     * no job is pending or a config thread is already running it, true when
+     * the match was driven here. */
+    bool dempseyForceMatch( IOOptionBits options );
+#endif
+
 private:
 
     bool matchPassive(OSDictionary * table, uint32_t options);

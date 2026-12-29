@@ -35,13 +35,32 @@
 #include <kern/processor.h>
 #include <kern/timer.h>
 
+extern void Dempsey_early_hex(const char *, uint32_t);
+
 void
 processor_data_init(
 	processor_t		processor)
 {
+	extern void Dempsey_early_hex(const char *, uint32_t);
+
+	Dempsey_early_hex("pdi: processor      = ", (uint32_t)processor);
+	Dempsey_early_hex("pdi: processor_data = ", (uint32_t)&processor->processor_data);
+	Dempsey_early_hex("pdi: idle_state     = ", (uint32_t)&PROCESSOR_DATA(processor, idle_state));
+	Dempsey_early_hex("pdi: system_state   = ", (uint32_t)&PROCESSOR_DATA(processor, system_state));
+	Dempsey_early_hex("pdi: user_state     = ", (uint32_t)&PROCESSOR_DATA(processor, user_state));
+
 	(void)memset(&processor->processor_data, 0, sizeof (processor_data_t));
 
+	extern void Dempsey_early_puts(const char *);
+	Dempsey_early_puts("pdi: before idle_state timer_init\n");
 	timer_init(&PROCESSOR_DATA(processor, idle_state));
+	Dempsey_early_puts("pdi: after idle_state timer_init\n");
+
+	Dempsey_early_puts("pdi: before system_state timer_init\n");
 	timer_init(&PROCESSOR_DATA(processor, system_state));
+	Dempsey_early_puts("pdi: after system_state timer_init\n");
+
+	Dempsey_early_puts("pdi: before user_state timer_init\n");
 	timer_init(&PROCESSOR_DATA(processor, user_state));
+	Dempsey_early_puts("pdi: after user_state timer_init\n");
 }

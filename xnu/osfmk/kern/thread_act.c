@@ -257,9 +257,29 @@ thread_resume(
 	register thread_t	thread)
 {
 	kern_return_t		result = KERN_SUCCESS;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	boolean_t		dempsey_verbose = FALSE;
+#endif
 
 	if (thread == THREAD_NULL || thread->task == kernel_task)
 		return (KERN_INVALID_ARGUMENT);
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_resume_debug = 0;
+
+		if (dempsey_resume_debug < 6 &&
+		    thread->sched_pri == BASEPRI_DEFAULT &&
+		    thread->started == FALSE) {
+			dempsey_resume_debug++;
+			dempsey_verbose = TRUE;
+			printf("Dempsey: thread_resume begin thread=%p state=0x%x pri=%d susp=%d ustop=%d active=%d started=%d\n",
+			       thread, thread->state, thread->sched_pri,
+			       thread->suspend_count, thread->user_stop_count,
+			       thread->active, thread->started);
+		}
+	}
+#endif
 
 	thread_mtx_lock(thread);
 
@@ -279,6 +299,15 @@ thread_resume(
 	}
 	else
 		result = KERN_TERMINATED;
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	if (dempsey_verbose) {
+		printf("Dempsey: thread_resume -> %d thread=%p state=0x%x pri=%d susp=%d ustop=%d active=%d started=%d\n",
+		       result, thread, thread->state, thread->sched_pri,
+		       thread->suspend_count, thread->user_stop_count,
+		       thread->active, thread->started);
+	}
+#endif
 
 	thread_mtx_unlock(thread);
 

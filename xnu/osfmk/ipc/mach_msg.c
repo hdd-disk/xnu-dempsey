@@ -837,3 +837,16 @@ msg_receive_error(
 	else 
 		return(MACH_MSG_SUCCESS);
 }
+
+/*
+ * mach_msg_destroy_from_kernel
+ *
+ * Compatibility for the GSS code, which still uses the name the message
+ * code had before the ipc_kmsg rename.
+ */
+void
+mach_msg_destroy_from_kernel(
+	mach_msg_header_t	*msg)
+{
+	ipc_kmsg_destroy((ipc_kmsg_t)msg);
+}

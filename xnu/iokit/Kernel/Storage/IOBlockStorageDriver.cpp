@@ -36,6 +36,15 @@
 #define super IOStorage
 OSDefineMetaClassAndStructors(IOBlockStorageDriver, IOStorage)
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+/* Diagnostic stage exported to IOKitBSDInit: 0 = driver never started,
+ * 1 = start entered, 2 = provider opened, 3 = handleStart entered,
+ * 4 = media reported present, 5 = media object created, 6 = media registered,
+ * -3 = handleStart failed, -4 = no media reported. */
+extern "C" int g_dempsey_storage_stage = 0;
+extern "C" int dempsey_storage_stage(void) { return g_dempsey_storage_stage; }
+#endif
+
 const UInt32 kPollerInterval = 1000;                           // (ms, 1 second)
 
 #ifdef __LP64__
@@ -221,14 +230,28 @@ bool IOBlockStorageDriver::start(IOService * provider)
     // This method is called once we have been attached to the provider object.
     //
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    IOLog("IOBlockStorageDriver::start provider=%s\n",
+          provider->getName() ? provider->getName() : "?");
+    g_dempsey_storage_stage = 1;
+#endif
+
     // Open the block storage device.
 
     if (provider->open(this) == false)  return false;
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    g_dempsey_storage_stage = 2;
+    g_dempsey_storage_stage = 3;
+#endif
 
     // Prepare the block storage driver for operation.
 
     if (handleStart(provider) == false)
     {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        g_dempsey_storage_stage = -3;
+#endif
         provider->close(this);
         return false;
     }
@@ -950,6 +973,10 @@ IOBlockStorageDriver::acceptNewMedia(void)
 
     _mediaObject = instantiateMediaObject(0,nbytes,_mediaBlockSize,name);
     result = (_mediaObject) ? kIOReturnSuccess : kIOReturnBadArgument;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    if (result == kIOReturnSuccess)
+        g_dempsey_storage_stage = 5;
+#endif
     
     if (result == kIOReturnSuccess) {
         if (getProperty(kIOMediaIconKey, gIOServicePlane)) {
@@ -1007,6 +1034,9 @@ IOBlockStorageDriver::acceptNewMedia(void)
             }
 
             _mediaPresent = true;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+            g_dempsey_storage_stage = 6;
+#endif
             _mediaObject->registerService(kIOServiceAsynchronous);		/* enable matching */
         } else {
             _mediaObject->release();
@@ -1032,6 +1062,9 @@ IOBlockStorageDriver::checkForMedia(void)
         IOLog("%s[IOBlockStorageDriver]::checkForMedia; err '%s' from reportMediaState\n",
               getName(),stringFromReturn(result));
     } else {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        g_dempsey_storage_stage = currentState ? 4 : -4;
+#endif
         changed = currentState ? !_mediaPresent : _mediaPresent;
         if (changed) {	/* the poll succeeded, media state has changed */
             result = mediaStateHasChanged(currentState ? kIOMediaStateOnline

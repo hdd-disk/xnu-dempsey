@@ -109,6 +109,23 @@ unsigned int		panic_is_inited = 0;
 unsigned int		return_on_panic = 0;
 unsigned long		panic_caller;
 
+/*
+ * The formatted panic text, kept for the early fault handler on boards whose
+ * console scrolls the panic off the screen before Debugger() traps.  The
+ * format string in panicstr is not enough: a variadic panic such as
+ * "%s:%d Assertion failed: %s" hides the file, the line and the expression.
+ */
+#define PANIC_MESSAGE_SIZE 1024
+char			panic_message[PANIC_MESSAGE_SIZE];
+static unsigned int	panic_message_len;
+
+static void
+panic_message_putc(char c)
+{
+	if (panic_message_len < (PANIC_MESSAGE_SIZE - 1))
+		panic_message[panic_message_len++] = c;
+}
+
 #if CONFIG_EMBEDDED
 #define DEBUG_BUF_SIZE (PAGE_SIZE)
 #else
@@ -186,14 +203,6 @@ MACRO_END
 void
 panic_init(void)
 {
-	unsigned long uuidlen = 0;
-	void *uuid;
-
-	uuid = getuuidfromheader(&_mh_execute_header, &uuidlen);
-	if ((uuid != NULL) && (uuidlen == sizeof(uuid_t))) {
-		uuid_unparse_upper(*(uuid_t *)uuid, kernel_uuid);
-	}
-
 	simple_lock_init(&panic_lock, 0);
 	panic_is_inited = 1;
 	panic_caller = 0;
@@ -346,6 +355,21 @@ panic(const char *str, ...)
 		panic_caller = (unsigned long)(char *)__builtin_return_address(0);
 	
 	s = panic_prologue(str);
+	/*
+	 * Format the message a second time into panic_message.  The panel
+	 * console scrolls, so by the time Debugger() traps the panic text is
+	 * gone; the early fault handler prints this copy instead, and unlike
+	 * panicstr it contains the substituted arguments (file, line and
+	 * expression for an assertion).
+	 */
+	if (str) {
+		panic_message_len = 0;
+		panic_message[0] = '\0';
+		va_start(listp, str);
+		_doprnt(str, &listp, panic_message_putc, 0);
+		va_end(listp);
+		panic_message[panic_message_len] = '\0';
+	}
 	kdb_printf("panic(cpu %d caller 0x%lx): ", (unsigned) paniccpu, panic_caller);
 	if (str) {
 		va_start(listp, str);

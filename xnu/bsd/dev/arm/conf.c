@@ -44,6 +44,9 @@
 #include <sys/ioctl.h>
 #include <sys/tty.h>
 #include <sys/conf.h>
+#include <sys/uio.h>
+#include <sys/uio_internal.h>
+#include <sys/errno.h>
 
 /* Prototypes that should be elsewhere: */
 extern dev_t chrtoblk(dev_t dev);
@@ -188,6 +191,101 @@ extern d_select_t fdesc_select;
 #define nullstop	(d_stop_t *)&nulldev
 #define nullreset	(d_reset_t *)&nulldev
 
+/*
+ * /dev/fb0: character device for the Dempsey panel buffer.
+ *
+ * The callbacks copy data between the caller's uio and the framebuffer
+ * mapping through uiomove().  The mapping is the uncached TTBR1 mapping
+ * installed by pe_msm8226_dempsey.c; the physical address is not mapped
+ * in user page tables and is never dereferenced here.
+ */
+extern vm_offset_t dempsey_framebuffer_base(void);
+extern uint32_t dempsey_framebuffer_size(void);
+
+static int
+fb_open(dev_t dev, int flags, int devtype, struct proc *p)
+{
+	(void)dev;
+	(void)flags;
+	(void)devtype;
+	(void)p;
+
+	return (dempsey_framebuffer_base() != 0) ? 0 : ENXIO;
+}
+
+static int
+fb_close(dev_t dev, int flags, int devtype, struct proc *p)
+{
+	(void)dev;
+	(void)flags;
+	(void)devtype;
+	(void)p;
+	return 0;
+}
+
+static int
+fb_io(dev_t dev, struct uio *uio, int ioflag)
+{
+	vm_offset_t base;
+	uint32_t size;
+	off_t off;
+	user_ssize_t resid;
+	int n, error;
+
+	(void)dev;
+	(void)ioflag;
+
+	base = dempsey_framebuffer_base();
+	if (base == 0)
+		return ENXIO;
+
+	off = uio->uio_offset;
+	size = dempsey_framebuffer_size();
+	if (off < 0 || (uint64_t)off >= (uint64_t)size) {
+		/* A zero-length write at EOF is not an error. */
+		if (off == (off_t)size && uio_resid(uio) == 0)
+			return 0;
+		return EINVAL;
+	}
+
+	resid = uio_resid(uio);
+	if (resid < 0 || (uint64_t)resid > (uint64_t)(size - (uint32_t)off))
+		return EINVAL;
+	if ((uint64_t)resid > (uint64_t)0x7fffffff)
+		return EINVAL;
+	n = (int)resid;
+	if (n == 0)
+		return 0;
+
+	error = uiomove((const char *)(base + (vm_offset_t)off), n, uio);
+	if (error == 0)
+		__asm__ volatile("dsb sy" ::: "memory");
+	return error;
+}
+
+static int
+fb_read(dev_t dev, struct uio *uio, int ioflag)
+{
+	return fb_io(dev, uio, ioflag);
+}
+
+static int
+fb_write(dev_t dev, struct uio *uio, int ioflag)
+{
+	return fb_io(dev, uio, ioflag);
+}
+
+static int
+fb_ioctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct proc *p)
+{
+	(void)dev;
+	(void)cmd;
+	(void)data;
+	(void)fflag;
+	(void)p;
+	return ENOTTY;
+}
+
 struct cdevsw cdevsw[] = {
     /*
      *  For character devices, every other block of 16 slots is
@@ -243,7 +341,10 @@ struct cdevsw cdevsw[] = {
     /*
      * 16 - 31 are reserved to the user 
      */
-    NO_CDEVICE,                 /*16 */
+    {
+     fb_open, fb_close, fb_read, fb_write,  /*16 */
+     fb_ioctl, nullstop, nullreset, 0, (select_fcn_t *)seltrue,
+     eno_mmap, eno_strat, eno_getc, eno_putc, 0},
     NO_CDEVICE,                 /*17 */
     NO_CDEVICE,                 /*18 */
     NO_CDEVICE,                 /*19 */

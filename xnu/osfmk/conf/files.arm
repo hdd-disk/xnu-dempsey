@@ -33,9 +33,9 @@ osfmk/arm/trap.c		standard
 osfmk/arm/loose_ends.c	standard
 osfmk/arm/commpage/commpage.c	standard
 osfmk/arm/atomic.s		standard
-osfmk/arm/bcopy.s		standard
+osfmk/arm/bcopy_port.c		standard
 osfmk/arm/bcopyinout.s		standard
-osfmk/arm/bzero.s		standard
+# osfmk/arm/bzero.s		standard  (replaced by C version in bcopy_port.c)
 osfmk/arm/cpu_number.s		standard
 osfmk/arm/cswitch.s		standard
 osfmk/arm/exctramps.s		standard

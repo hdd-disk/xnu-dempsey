@@ -237,6 +237,20 @@ int	lbolt;				/* awoken once a second */
 struct	vnode *rootvp;
 int boothowto = RB_DEBUG;
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+/*
+ * How often the root mount is retried before the board gives up.  A debug
+ * kernel retries: the storage stack can still be coming up, and the card
+ * can read back a damaged sector.  A release kernel fails fast, its panic
+ * message is the diagnostic.
+ */
+#if DEVELOPMENT || DEBUG
+#define DEMPSEY_ROOT_MOUNT_TRIES 10
+#else
+#define DEMPSEY_ROOT_MOUNT_TRIES 1
+#endif
+#endif
+
 void lightning_bolt(void *);
 extern kern_return_t IOFindBSDRoot(char *, unsigned int, dev_t *, u_int32_t *);
 extern void IOSecureBSDRoot(const char * rootName);
@@ -402,9 +416,17 @@ bsd_init(void)
 	boolean_t       netboot = FALSE;
 #endif
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+#define bsd_init_kprintf(x...) kprintf("bsd_init: " x)
+#else
 #define bsd_init_kprintf(x...) // kprintf("bsd_init: " x)
+#endif
 
 	throttle_init();
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: bsd_init start\n");
+#endif
 
 	kernel_flock = funnel_alloc(KERNEL_FUNNEL);
 	if (kernel_flock == (funnel_t *)0 ) {
@@ -672,6 +694,9 @@ bsd_init(void)
 	 */
 	bsd_init_kprintf("calling IOKitInitializeTime\n");
 	IOKitInitializeTime();
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    printf("Dempsey boot: IOKitInitializeTime done\n");
+#endif
 
 	bsd_init_kprintf("calling ubc_init\n");
 	ubc_init();
@@ -856,7 +881,13 @@ bsd_init(void)
 		int err;
 
 		bsd_init_kprintf("calling setconf\n");
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+		printf("Dempsey boot: setconf begin\n");
+#endif
 		setconf();
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+		printf("Dempsey boot: setconf done, rootdevice=%s\n", rootdevice);
+#endif
 #if NFSCLIENT
 		netboot = (mountroot == netboot_mountroot);
 #endif
@@ -871,6 +902,51 @@ bsd_init(void)
                    (unsigned)((mountlist.tqh_first->mnt_flag & MNT_RDONLY) != 0));
         if (err == 0)
             break;
+#elif defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        {
+            extern void ios7leo_root_file_status(void);
+            extern void dempsey_dump_root_state(void);
+            extern int vfs_last_mountroot_error;
+            extern const char *vfs_last_mountroot_fs;
+            static int dempsey_mount_tries;
+
+            printf("Dempsey boot: vfs_mountroot begin\n");
+            err = vfs_mountroot();
+            printf("Dempsey boot: vfs_mountroot returned errno=%d\n", err);
+            if (err == 0)
+                break;
+            ios7leo_root_file_status();
+            dempsey_dump_root_state();
+            /*
+             * vfs_mountroot() only reports "no filesystem could mount the
+             * root" (ENODEV).  The error of the filesystem that actually
+             * refused the volume is what matters, so report it too.
+             */
+            printf("Dempsey boot: root mount failed: %s error=%d rootdev=%d.%d root=%s\n",
+                   vfs_last_mountroot_fs ? vfs_last_mountroot_fs : "?",
+                   vfs_last_mountroot_error,
+                   major(rootdev), minor(rootdev), rootdevice);
+            /*
+             * The storage stack is still coming up: the media that carries
+             * the root file appears after the locator finished reading the
+             * card.  A first attempt can therefore pick a device that is
+             * not the root volume yet, so retry before giving up.  A card
+             * that reads back damaged sectors needs a few attempts as well.
+             * A release kernel fails fast: the panic message is the
+             * diagnostic there.
+             */
+            if (++dempsey_mount_tries < DEMPSEY_ROOT_MOUNT_TRIES) {
+                printf("Dempsey boot: retrying root mount (%d)\n",
+                       dempsey_mount_tries);
+                rootdevice[0] = '\0';
+                IOSleep(1000);
+                continue;
+            }
+            panic("Dempsey root mount failed errno=%d rootdev=%d.%d root=%s fs=%s error=%d",
+                  err, major(rootdev), minor(rootdev), rootdevice,
+                  vfs_last_mountroot_fs ? vfs_last_mountroot_fs : "?",
+                  vfs_last_mountroot_error);
+        }
 #else
 		if (0 == (err = vfs_mountroot()))
 			break;
@@ -1008,6 +1084,10 @@ bsdinit_task(void)
 	struct uthread *ut;
 	thread_t thread;
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: bsdinit_task entered\n");
+#endif
+
 	process_name("init", p);
 
 	ux_handler_init();
@@ -1027,6 +1107,9 @@ bsdinit_task(void)
 #if CONFIG_MACF
 	mac_cred_label_associate_user(p->p_ucred);
 	mac_task_label_update_cred (p->p_ucred, (struct task *) p->task);
+#endif
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: calling load_init_program\n");
 #endif
 	load_init_program(p);
 	lock_trace = 1;
@@ -1140,6 +1223,15 @@ bsd_utaskbootstrap(void)
         resume_result = thread_resume(thread);
         printf("Leo boot: init thread_resume returned kern=%d\n", resume_result);
     }
+#elif defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		kern_return_t resume_result;
+
+		printf("Dempsey: init thread_resume begin thread=%p\n", thread);
+		resume_result = thread_resume(thread);
+		printf("Dempsey: init thread_resume -> %d thread=%p\n",
+		       resume_result, thread);
+	}
 #else
 	(void) thread_resume(thread);
 #endif

@@ -392,7 +392,14 @@ bool IOFDiskPartitionScheme::isPartitionUsed(fdisk_part * partition)
     // Ask whether the given partition is used.
     //
 
-    return ( partition->systid != 0 && partition->numsect != 0 );
+    //
+    // Type 0xEE is the protective MBR of a GPT disk: it describes the whole
+    // disk, not a partition.  Treating it as one would publish a media that
+    // covers the entire card - including the GPT and any real volume on it.
+    //
+
+    return ( partition->systid != 0 && partition->numsect != 0 &&
+             partition->systid != 0xEE );
 }
 
 bool IOFDiskPartitionScheme::isPartitionCorrupt( fdisk_part * partition,

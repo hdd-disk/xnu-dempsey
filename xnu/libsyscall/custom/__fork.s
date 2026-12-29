@@ -104,7 +104,7 @@ L2:
 	
 	.globl	cerror
 	MI_ENTRY_POINT(_fork)
-	stmfd	sp!, {r4, r7, lr}
+	stmdb	sp!, {r4, r7, lr}
 	add	r7, sp, #4
 	mov	r1, #1					// prime results
 	mov	r12, #SYS_fork
@@ -145,7 +145,7 @@ L0:	add	r0, pc, r0
 #endif
 	mov	r0, #0
 #endif
-        ldmfd   sp!, {r4, r7, pc}
+        ldmia   sp!, {r4, r7, pc}
 
 Lbotch:
 	MI_CALL_EXTERNAL(cerror)			// jump here on error
@@ -153,7 +153,7 @@ Lbotch:
 	// fall thru
 	
 Lparent:	
-	ldmfd   sp!, {r4, r7, pc}			// pop and return
+	ldmia   sp!, {r4, r7, pc}			// pop and return
 
 	.align 2
 #if 0

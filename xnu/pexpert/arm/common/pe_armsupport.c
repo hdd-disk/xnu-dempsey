@@ -48,10 +48,18 @@
  */
 uint32_t pe_arm_init_interrupts(__unused void *args)
 {
+    extern void PE_early_puts(char *);
+    extern void Dempsey_early_hex(const char *, uint32_t);
+
     if (gPESocDispatch.interrupt_init == NULL)
         panic("gPESocDispatch.interrupt_init was null, did you forget to set up the table?");
 
+    Dempsey_early_hex("interrupt_init = ", (uint32_t)gPESocDispatch.interrupt_init);
+    PE_early_puts("pe_arm_init_interrupts: calling\n");
+
     gPESocDispatch.interrupt_init();
+
+    PE_early_puts("pe_arm_init_interrupts: done\n");
 
     return 0;
 }

@@ -118,6 +118,13 @@ static load_result_t load_result_null = {
 /*
  * Prototypes of static functions.
  */
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+/* Recorded for the Dempsey panic summary in kern_exec.c. */
+extern int	dempsey_dylinker_result;
+extern int	dempsey_macho_namei_errno;
+extern char	dempsey_dylinker_path[48];
+#endif
+
 static load_return_t
 parse_machfile(
 	struct vnode		*vp,
@@ -1368,6 +1375,11 @@ load_dylinker(
 
 	ret = get_macho_vnode(name, archbits, header,
 	    &file_offset, &macho_size, macho_data, &vp);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	dempsey_dylinker_result = ret;
+	strlcpy(dempsey_dylinker_path, name, sizeof(dempsey_dylinker_path));
+	printf("Dempsey: dylinker '%s' -> %d\n", name, ret);
+#endif
 	if (ret)
 		goto novp_out;
 
@@ -1719,6 +1731,10 @@ get_macho_vnode(
 	NDINIT(ndp, LOOKUP, OP_OPEN, FOLLOW | LOCKLEAF, UIO_SYSSPACE, CAST_USER_ADDR_T(path), ctx);
 
 	if ((error = namei(ndp)) != 0) {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+		dempsey_macho_namei_errno = error;
+		printf("Dempsey: macho namei '%s' -> %d\n", path, error);
+#endif
 		if (error == ENOENT) {
 			error = LOAD_ENOENT;
 		} else {

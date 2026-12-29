@@ -1,4 +1,4 @@
-#if defined(BOARD_CONFIG_QSD8250_LEO)
+#if defined(BOARD_CONFIG_QSD8250_LEO) || defined(BOARD_CONFIG_MSM8226_DEMPSEY)
 /* Real readonly SD-backed file media. Original009 PAL/adapter are reused intact. */
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <IOKit/storage/IOBlockStorageDriver.h>
@@ -9,9 +9,12 @@
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSUnserialize.h>
 #include <kern/debug.h>
-#include "fat_locator.h"
+#include "hfs_locator.h"
 #include "leo_cow.h"
 #include "leo_read_cache.h"
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+#include "AppleMSMSDCC.h"
+#endif
 #include <mach/vm_param.h>
 /* Exact counter declarations from osfmk/vm/vm_page.h, lines 411/429/443.
  * That private page-layout header is not exported to IOKit. */
@@ -20,7 +23,7 @@ extern unsigned int vm_page_free_count;
 extern unsigned int vm_page_free_target;
 extern unsigned int vm_page_free_reserved;
 }
-#define LEO_ROOT_FILE "IOS7/ROOTFS.HFS"
+#define LEO_ROOT_FILE "rootfs.hfs"
 #define LEO_ROOT_TAG "IOS7LeoRootFile"
 #define LEO_EXTENT_CAP 4096U
 enum RootPhase { NotEntered,WaitingRaw,RawOpened,LocatingFile,ValidatedHFS,
@@ -31,6 +34,10 @@ struct RootStatus {
  unsigned cow_ready,cow_cap,cow_used,cow_dirty,cow_writes,cow_syncs;IOReturn cow_error;
  UInt64 card_sectors,file_bytes;char bsd_name[20];
  UInt64 cache_hits,cache_misses,cache_base_reads;UInt32 cache_bytes,cache_charge_pages;
+ /* What the volume locator rejected, for the panic report. */
+ unsigned probe_lba,probe_count,probe_head0,probe_head1,probe_head2,probe_head3;
+ uint32_t census_count,census_lba[HLS_CENSUS_MAX]; UInt8 census_head[HLS_CENSUS_MAX][8];
+ unsigned alternate_lba;
 };
 class IOS7LeoHFSFile;
 static IOS7LeoHFSFile *cowStatusOwner;
@@ -45,6 +52,8 @@ static void phase(unsigned value,int locator=0,IOReturn io=kIOReturnSuccess)
  if(io!=kIOReturnSuccess&&rootStatus.io_error==kIOReturnSuccess)rootStatus.io_error=io;
  IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
 }
+struct LeoRdRec{uint64_t lba;uint32_t r,nz,head,tail;};
+static LeoRdRec leoRd[8];static volatile uint32_t leoRdN=0;
 extern "C" void ios7leo_root_file_status(void)
 {
  if(!statusLock){IOLog("Leo storage: NOT_ENTERED (no file mapper preparation observed)\n");return;}
@@ -59,6 +68,19 @@ extern "C" void ios7leo_root_file_status(void)
  IOLog("Leo COW: cap=%u pages used=%u dirty=%u writes=%u sync=%u error=%08x\n",
   s.cow_cap,s.cow_used,s.cow_dirty,s.cow_writes,s.cow_syncs,(unsigned)s.cow_error);
  IOLog("Leo READCACHE: bytes=%u charge-pages=%u hits=%llu misses=%llu base-reads=%llu\n",s.cache_bytes,s.cache_charge_pages,(unsigned long long)s.cache_hits,(unsigned long long)s.cache_misses,(unsigned long long)s.cache_base_reads);
+ for(uint32_t i=0;i<leoRdN&&i<8;i++)
+  IOLog("rd%u lba=%llu r=%x nz=%u h=%08x t=%08x\n",i,(unsigned long long)leoRd[i].lba,leoRd[i].r,leoRd[i].nz,leoRd[i].head,leoRd[i].tail);
+}
+extern "C" void ios7leo_root_file_summary(char *buf,unsigned len)
+{
+ if(!buf||!len)return;
+ if(!statusLock){snprintf(buf,len,"storage=NOT_ENTERED");return;}
+ RootStatus s;IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
+ s=rootStatus;IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
+ snprintf(buf,len,"ph=%u rd=%u loc=%d io=%x val=%u sel=%u h=%llu m=%llu b=%llu",
+  s.phase,s.reads,s.locator_error,(unsigned)s.io_error,s.file_validated,s.root_selected,
+  (unsigned long long)s.cache_hits,
+  (unsigned long long)s.cache_misses,(unsigned long long)s.cache_base_reads);
 }
 extern "C" void ios7leo_root_file_selected(const char *name,unsigned major,unsigned minor)
 {
@@ -72,6 +94,72 @@ extern "C" void ios7leo_root_file_selected(const char *name,unsigned major,unsig
  IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
  ios7leo_root_file_status(); /* Selection is not a mounted-filesystem claim. */
 }
+/* The volume locator error and the phase of the root file mapper, for the panic
+ * path: the console scrolls, so the panel has to carry the reason. */
+extern "C" int ios7leo_root_file_locator_error(void)
+{
+ if(!statusLock)return 0;
+ IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
+ int error=(int)rootStatus.locator_error;
+ IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
+ return error;
+}
+extern "C" unsigned int ios7leo_root_file_phase(void)
+{
+ if(!statusLock)return NotEntered;
+ IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
+ unsigned int phase=rootStatus.phase;
+ IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
+ return phase;
+}
+/* What the locator rejected: the sector it was looking at and the first
+ * bytes of that sector. */
+extern "C" void ios7leo_root_file_probe_info(unsigned *lba,unsigned *count,int *error,
+ unsigned *head0,unsigned *head1,unsigned *head2,unsigned *head3)
+{
+ if(!statusLock)return;
+ IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
+ if(lba)*lba=rootStatus.probe_lba;
+ if(count)*count=rootStatus.probe_count;
+ if(error)*error=rootStatus.locator_error;
+ if(head0)*head0=rootStatus.probe_head0;
+ if(head1)*head1=rootStatus.probe_head1;
+ if(head2)*head2=rootStatus.probe_head2;
+ if(head3)*head3=rootStatus.probe_head3;
+ IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
+}
+/* A census of the first sectors of the card: "lba:hex,..." - the layout of
+ * an unknown card can be read off the panic message with it. */
+extern "C" void ios7leo_root_file_census(char *buf,unsigned len)
+{
+ if(!buf||!len)return;
+ buf[0]='\0';
+ if(!statusLock)return;
+ IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
+ for(unsigned i=0;i<rootStatus.census_count && i<HLS_CENSUS_MAX;i++){
+  if(i)strlcat(buf," ",len);
+  char item[24];
+  snprintf(item,sizeof(item),"%u:%02x%02x%02x%02x",rootStatus.census_lba[i],
+           rootStatus.census_head[i][0],rootStatus.census_head[i][1],
+           rootStatus.census_head[i][2],rootStatus.census_head[i][3]);
+  strlcat(buf,item,len);
+ }
+ IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
+}
+/* A short note about what the locator found, for the panic message. */
+extern "C" void ios7leo_root_file_note(char *buf,unsigned len)
+{
+ if(!buf||!len)return;
+ buf[0]='\0';
+ if(!statusLock)return;
+ IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
+ if(rootStatus.alternate_lba)
+  snprintf(buf,len,"the volume header at byte 1024 is overwritten, "
+                    "the intact alternate header is at sector %u: "
+                    "the card was written over the volume",
+          rootStatus.alternate_lba);
+ IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
+}
 extern "C" int ios7leo_cow_root_writable(unsigned root_major,unsigned root_minor)
 {
  if(!statusLock)return 0;
@@ -83,7 +171,7 @@ extern "C" int ios7leo_cow_root_writable(unsigned root_major,unsigned root_minor
 class IOS7LeoHFSFile : public IOBlockStorageDevice {
  OSDeclareDefaultStructors(IOS7LeoHFSFile)
  IOMedia *raw;IOBufferMemoryDescriptor *bounce;IOLock *mutex;
- fl32_work *work;fl32_extent *extents;fl32_image image;
+ hls_work *work;hls_extent *extents;hls_image image;
  UInt64 rawSectors;
  bool rawOpened,initialized,faulted,cowReady;
  leo_cow cow;UInt8 *cowArena;leo_cow_entry *cowEntries;uint32_t *cowPending;
@@ -100,7 +188,7 @@ public:
  virtual IOService *probe(IOService *,SInt32 *);
  virtual bool start(IOService *);
  virtual void free();
- bool recognized()const{return initialized&&!faulted&&image.magic==FL32_IMAGE_MAGIC;}
+ bool recognized()const{return initialized&&!faulted&&image.magic==HLS_IMAGE_MAGIC;}
  bool writable()const{return cowReady&&!faulted;}
  UInt64 fileBytes()const{return image.file_bytes;}
  virtual IOReturn doAsyncReadWrite(IOMemoryDescriptor *,UInt64,UInt64,IOStorageAttributes *,IOStorageCompletion *);
@@ -117,6 +205,21 @@ public:
  virtual IOReturn reportPollRequirements(bool *,bool *);virtual IOReturn reportWriteProtection(bool *);
 };
 OSDefineMetaClassAndStructors(IOS7LeoHFSFile,IOBlockStorageDevice)
+/* The OSMetaClass name registry is not usable on the Dempsey port, so the
+ * provider check cannot go through metaCast("IOS7LeoSDCC2").  Use the
+ * compile-time class chain instead. */
+static bool leo_device_is_sdcc2(IOService *device)
+{
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    if (OSDynamicCast(AppleMSMSDCC, device))
+        return true;
+#endif
+#if defined(BOARD_CONFIG_QSD8250_LEO)
+    if (device && device->metaCast("IOS7LeoSDCC2"))
+        return true;
+#endif
+    return false;
+}
 bool IOS7LeoHFSFile::init(OSDictionary *properties)
 {
  raw=0;bounce=0;mutex=0;work=0;extents=0;rawSectors=0;rawOpened=initialized=faulted=false;bzero(&image,sizeof(image));
@@ -131,7 +234,7 @@ IOService *IOS7LeoHFSFile::probe(IOService *provider,SInt32 *)
  if(!media||!media->isWhole())return 0;
  IOBlockStorageDriver *driver=OSDynamicCast(IOBlockStorageDriver,media->getProvider());
  IOService *device=driver?driver->getProvider():0;
- return device&&device->metaCast("IOS7LeoSDCC2")?this:0;
+ return leo_device_is_sdcc2(device)?this:0;
 }
 IOReturn IOS7LeoHFSFile::readPhysical(UInt64 lba,UInt8 bytes[512])
 {
@@ -141,6 +244,20 @@ IOReturn IOS7LeoHFSFile::readPhysical(UInt64 lba,UInt8 bytes[512])
   * descriptor/completion lifetimes even if its lower provider completes later. */
  IOReturn result=raw->read(this,lba<<9,bounce,&actual);
  if(result==kIOReturnSuccess&&(actual!=512||bounce->readBytes(0,bytes,512)!=512))result=kIOReturnUnderrun;
+ {
+  /* Diagnostic: show what the card really returned (first 40 sector reads). */
+  static volatile uint32_t dumps=0;
+  if(dumps<40){
+   uint32_t nz=0;if(result==kIOReturnSuccess)for(unsigned i=0;i<512;i++)if(bytes[i])nz++;
+   ++dumps;
+   if(leoRdN<8){LeoRdRec &q=leoRd[leoRdN];q.lba=lba;q.r=(uint32_t)result;q.nz=nz;
+    q.head=((uint32_t)bytes[0]<<24)|((uint32_t)bytes[1]<<16)|((uint32_t)bytes[2]<<8)|bytes[3];
+    q.tail=((uint32_t)bytes[508]<<24)|((uint32_t)bytes[509]<<16)|((uint32_t)bytes[510]<<8)|bytes[511];leoRdN=leoRdN+1;}
+   IOLog("Leo SD read: lba=%llu r=%08x nz=%u head=%02x%02x%02x%02x%02x%02x%02x%02x tail=%02x%02x%02x%02x\n",
+         (unsigned long long)lba,(unsigned)result,nz,bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6],bytes[7],
+         bytes[508],bytes[509],bytes[510],bytes[511]);
+  }
+ }
  IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
  ++rootStatus.reads;if(lba==0&&result==kIOReturnSuccess)rootStatus.read0_ok=1;
  if(result!=kIOReturnSuccess&&rootStatus.io_error==kIOReturnSuccess)rootStatus.io_error=result;
@@ -156,7 +273,16 @@ int IOS7LeoHFSFile::readCowBase(void *cookie,uint64_t logical,uint8_t out[512])
 int IOS7LeoHFSFile::readImageBase(void *cookie,uint64_t logical,uint8_t out[512])
 {
  IOS7LeoHFSFile *file=(IOS7LeoHFSFile *)cookie;uint64_t physical=0;uint32_t run=0;
- if(fl32_translate(&file->image,file->extents,LEO_EXTENT_CAP,logical,&physical,&run)!=FL32_OK)return (int)kIOReturnBadArgument;
+ /*
+  * The primary volume header of the volume can be overwritten on the card -
+  * a partition table laid over the volume does that - while the alternate
+  * one at the end of the volume survives.  The volume is served with the
+  * intact alternate header in the place of the primary one, so that it can
+  * still be mounted.
+  */
+ if(file->image.primary_from_alternate&&logical==2&&file->image.image_sectors>2)
+  logical=file->image.image_sectors-2;
+ if(hls_translate(&file->image,file->extents,LEO_EXTENT_CAP,logical,&physical,&run)!=HLS_OK)return (int)kIOReturnBadArgument;
  return (int)file->readPhysical(physical,out);
 }
 int IOS7LeoHFSFile::readCacheMedia(void *cookie)
@@ -183,7 +309,7 @@ void IOS7LeoHFSFile::initializeReadCache()
  if(!managed||charge>9U||charge>(managed>>3)||freePages<=guard||charge>(freePages-guard)/2U)return;
  IOBlockStorageDriver *driver=OSDynamicCast(IOBlockStorageDriver,raw->getProvider());
  IOBlockStorageDevice *device=driver?OSDynamicCast(IOBlockStorageDevice,driver->getProvider()):0;
- if(!device||!device->metaCast("IOS7LeoSDCC2"))return;
+ if(!leo_device_is_sdcc2(device))return;
  leo_read_cache *candidate=(leo_read_cache *)IOMalloc(sizeof(*candidate));if(!candidate)return;
  leo_read_cache_init(candidate,image.image_sectors); /* Touch owned pages before the postallocation guard. */
  guard=(managed>>2)+(uint64_t)vm_page_free_reserved+vm_page_free_target;
@@ -244,27 +370,68 @@ bool IOS7LeoHFSFile::start(IOService *provider)
  rawOpened=raw->open(this,0,kIOStorageAccessReader);
  if(!rawOpened){phase(StorageFailed,0,kIOReturnNotOpen);ios7leo_root_file_status();return false;}
  UInt64 size=raw->getSize();
- if(raw->getPreferredBlockSize()!=512||!size||(size&511U)){phase(StorageFailed,FL32_RANGE);return false;}
+ if(raw->getPreferredBlockSize()!=512||!size||(size&511U)){phase(StorageFailed,HLS_RANGE);return false;}
  rawSectors=size>>9;
  IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
  rootStatus.raw_open=1;rootStatus.card_sectors=rawSectors;
  IOSimpleLockUnlockEnableInterrupt(statusLock,saved);phase(RawOpened);
  mutex=IOLockAlloc();bounce=IOBufferMemoryDescriptor::withOptions(kIODirectionIn,512,4);
- work=(fl32_work *)IOMalloc(sizeof(*work));extents=(fl32_extent *)IOMalloc(sizeof(*extents)*LEO_EXTENT_CAP);
+ work=(hls_work *)IOMalloc(sizeof(*work));extents=(hls_extent *)IOMalloc(sizeof(*extents)*LEO_EXTENT_CAP);
  if(!mutex||!bounce||!work||!extents){phase(StorageFailed,0,kIOReturnNoMemory);return false;}
- fl32_io io={this,read512,rawSectors};
- fl32_limits limits={131072U,128U,939524096ULL};
- phase(LocatingFile);int result=fl32_locate(&io,&limits,work,extents,LEO_EXTENT_CAP,&image);
- if(result!=FL32_OK){phase(StorageFailed,result,(IOReturn)work->backend_error);ios7leo_root_file_status();return false;}
- if(image.magic!=FL32_IMAGE_MAGIC||image.file_bytes!=limits.expected_file_bytes||
-    !image.extent_count||image.extent_count>LEO_EXTENT_CAP){phase(StorageFailed,FL32_RANGE);return false;}
+ hls_io io={this,read512,rawSectors};
+ hls_limits limits={131072U,939524096ULL};
+ phase(LocatingFile);int result=hls_locate(&io,&limits,work,extents,LEO_EXTENT_CAP,&image);
+ if(result!=HLS_OK){
+  IOLog("Leo file: volume locator failed code=%d reads=%u backend=%d\n",result,work->reads,work->backend_error);
+  hls_census(&io,&limits,work);
+  IOLog("Leo file: probe lba=%u count=%u head=%02x%02x%02x%02x\n",
+        work->probe_lba,work->probe_count,work->probe_head[0],work->probe_head[1],
+        work->probe_head[2],work->probe_head[3]);
+  {
+   char census[256];
+   census[0]='\0';
+   for(unsigned i=0;i<HLS_CENSUS_MAX && i<work->census_count;i++){
+    char item[24];
+    snprintf(item,sizeof(item),"%s%u:%02x%02x%02x%02x",i?" ":"",work->census_lba[i],
+             work->census_head[i][0],work->census_head[i][1],
+             work->census_head[i][2],work->census_head[i][3]);
+    strlcat(census,item,sizeof(census));
+   }
+   IOLog("Leo file: card census %s\n",census);
+  }
+  {
+   IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);
+   rootStatus.probe_lba=work->probe_lba;rootStatus.probe_count=work->probe_count;
+   rootStatus.probe_head0=work->probe_head[0];rootStatus.probe_head1=work->probe_head[1];
+   rootStatus.probe_head2=work->probe_head[2];rootStatus.probe_head3=work->probe_head[3];
+   rootStatus.alternate_lba=work->alternate_lba;
+   rootStatus.census_count=work->census_count;
+   for(unsigned i=0;i<HLS_CENSUS_MAX && i<work->census_count;i++){
+    rootStatus.census_lba[i]=work->census_lba[i];
+    for(unsigned b=0;b<8;b++)rootStatus.census_head[i][b]=work->census_head[i][b];
+   }
+   IOSimpleLockUnlockEnableInterrupt(statusLock,saved);
+  }
+  phase(StorageFailed,result,(IOReturn)work->backend_error);ios7leo_root_file_status();return false;
+ }
+ if(image.magic!=HLS_IMAGE_MAGIC||image.file_bytes!=limits.expected_volume_bytes||
+    !image.extent_count||image.extent_count>LEO_EXTENT_CAP){phase(StorageFailed,HLS_RANGE);return false;}
  initialized=true;
- if(!initializeCow()){phase(StorageFailed,0,kIOReturnNoMemory);ios7leo_root_file_status();return false;}
+ if(!initializeCow()){
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    /* The Dempsey port has no working root-pageout path; when the volatile
+     * COW arena cannot be reserved the file can still serve a read-only
+     * root.  The media reports itself write-protected below. */
+    IOLog("Leo COW: unavailable, exposing read-only root file\n");
+#else
+    phase(StorageFailed,0,kIOReturnNoMemory);ios7leo_root_file_status();return false;
+#endif
+ }
  initializeReadCache();
  saved=IOSimpleLockLockDisableInterrupt(statusLock);rootStatus.file_validated=1;rootStatus.file_bytes=image.file_bytes;
  IOSimpleLockUnlockEnableInterrupt(statusLock,saved);phase(ValidatedHFS);
- IOLog("Leo file: validated %s bytes=%llu extents=%u HFS=%04x version=%u BASE_SD_RO=1 COW_RW=1 VOLATILE=1\n",LEO_ROOT_FILE,
-  (unsigned long long)image.file_bytes,(unsigned)image.extent_count,(unsigned)image.hfs_signature,(unsigned)image.hfs_version);
+ IOLog("Leo file: validated %s bytes=%llu extents=%u HFS=%04x version=%u BASE_SD_RO=1 COW_RW=%u VOLATILE=1\n",LEO_ROOT_FILE,
+  (unsigned long long)image.file_bytes,(unsigned)image.extent_count,(unsigned)image.hfs_signature,(unsigned)image.hfs_version,(unsigned)cowReady);
  ios7leo_root_file_status();
  IOLog("Leo root-file registerService begin validated=1 COWready=%u\n",(unsigned)cowReady);
  registerService();
@@ -291,17 +458,25 @@ static IOReturn cowResult(leo_cow *cow,int result)
 IOReturn IOS7LeoHFSFile::doAsyncReadWrite(IOMemoryDescriptor *buffer,UInt64 block,UInt64 count,
  IOStorageAttributes *attributes,IOStorageCompletion *completion)
 {
- if(!buffer||!completion||!completion->action||!initialized||!cowReady||!count||block>=image.image_sectors||
+ if(!buffer||!completion||!completion->action||!initialized||!count||block>=image.image_sectors||
     count>image.image_sectors-block||count>UINT64_MAX/512U||count*512U!=buffer->getLength())return kIOReturnBadArgument;
  IODirection direction=buffer->getDirection();if(direction!=kIODirectionIn&&direction!=kIODirectionOut)return kIOReturnBadArgument;
+ if(direction==kIODirectionOut&&!cowReady)return kIOReturnNotWritable;
  if(attributes&&(attributes->options||attributes->reserved0032||attributes->reserved0064))return kIOReturnUnsupported;
  IOStorageCompletion saved=*completion;UInt64 completed=0;IOReturn result=kIOReturnSuccess;UInt8 bytes[512];bool wrote=false,backendFailed=false;
  IOLockLock(mutex);if(faulted){IOLockUnlock(mutex);return kIOReturnNotReady;}
  if(direction==kIODirectionOut){int cr=leo_cow_prepare_write(&cow,block,count);backendFailed=cr==LEO_COW_IO;result=cowResult(&cow,cr);}
  for(UInt64 index=0;result==kIOReturnSuccess&&index<count;++index){
   if(direction==kIODirectionIn){
-   int cr=leo_cow_read_sector(&cow,block+index,bytes);backendFailed=cr==LEO_COW_IO;result=cowResult(&cow,cr);
-   if(result==kIOReturnSuccess&&buffer->writeBytes((IOByteCount)completed,bytes,512)!=512)result=kIOReturnUnderrun;
+   if(!cowReady){
+    /* Read-only fallback: no overlay to consult, serve the immutable
+     * volume through the optional demand cache. */
+    result=readImage(block+index,bytes);
+    if(result==kIOReturnSuccess&&buffer->writeBytes((IOByteCount)completed,bytes,512)!=512)result=kIOReturnUnderrun;
+   }else{
+    int cr=leo_cow_read_sector(&cow,block+index,bytes);backendFailed=cr==LEO_COW_IO;result=cowResult(&cow,cr);
+    if(result==kIOReturnSuccess&&buffer->writeBytes((IOByteCount)completed,bytes,512)!=512)result=kIOReturnUnderrun;
+   }
   }else{
    if(buffer->readBytes((IOByteCount)completed,bytes,512)!=512)result=kIOReturnUnderrun;
    else{result=cowResult(&cow,leo_cow_write_prepared_sector(&cow,block+index,bytes));if(result==kIOReturnSuccess)wrote=true;}
@@ -318,7 +493,8 @@ IOReturn IOS7LeoHFSFile::doAsyncReadWrite(IOMemoryDescriptor *buffer,UInt64 bloc
 }
 IOReturn IOS7LeoHFSFile::doSynchronizeCache()
 {
- if(!mutex||!initialized||!cowReady)return kIOReturnNotReady;
+ if(!mutex||!initialized)return kIOReturnNotReady;
+ if(!cowReady)return kIOReturnSuccess; /* read-only file: nothing to flush */
  IOLockLock(mutex);IOReturn result=faulted?kIOReturnIOError:kIOReturnSuccess;
  cowStatus(result,false,result==kIOReturnSuccess);bool show=rootStatus.cow_syncs<=2U;
  IOLockUnlock(mutex);if(show)ios7leo_root_file_status();return result;
@@ -362,7 +538,7 @@ IOMedia *IOS7LeoHFSDriver::instantiateMediaObject(UInt64 base,UInt64 bytes,UInt3
  IOMedia *media=instantiateDesiredMediaObject();if(!media){IOLog("Leo HFSDriver instantiate allocation failed\n");return 0;}
  IOMediaAttributeMask attributes=0;
  if(!media->init(0,bytes,512,attributes,true,file->writable(),"Apple_HFS")||!media->setProperty(LEO_ROOT_TAG,LEO_ROOT_FILE)){
-  IOLog("Leo HFSDriver instantiate init/tag failed\n");media->release();phase(StorageFailed,FL32_HFS);return 0;
+  IOLog("Leo HFSDriver instantiate init/tag failed\n");media->release();phase(StorageFailed,HLS_FORMAT);return 0;
  }
  if(name)media->setName(name);
  IOInterruptState saved=IOSimpleLockLockDisableInterrupt(statusLock);rootStatus.media_created=1;
@@ -376,18 +552,60 @@ IOReturn IOS7LeoHFSDriver::acceptNewMedia()
  }else phase(StorageFailed,0,result);
  ios7leo_root_file_status();return result;
 }
+#if defined(BOARD_CONFIG_QSD8250_LEO)
 static const char rootPersonalities[]=
  "<array><dict><key>IOClass</key><string>IOS7LeoHFSFile</string><key>IOProviderClass</key><string>IOMedia</string>"
  "<key>IOMatchCategory</key><string>IOS7LeoRootLocator</string><key>IOPropertyMatch</key><dict><key>Whole</key><true/></dict>"
  "<key>IOProbeScore</key><integer>10000</integer></dict>"
  "<dict><key>IOClass</key><string>IOS7LeoHFSDriver</string><key>IOProviderClass</key><string>IOS7LeoHFSFile</string>"
  "<key>IOProbeScore</key><integer>10000</integer></dict></array>";
+#endif
 void ios7leo_prepare_root_file()
 {
  statusLock=IOSimpleLockAlloc();if(!statusLock)panic("Leo root status lock allocation failed");
  bzero(&rootStatus,sizeof(rootStatus));phase(WaitingRaw);
+#if defined(BOARD_CONFIG_QSD8250_LEO)
  OSObject *decoded=OSUnserializeXML(rootPersonalities);OSArray *drivers=OSDynamicCast(OSArray,decoded);
  if(!drivers||!gIOCatalogue->addDrivers(drivers,false))panic("Leo HFS file personality registration failed");
- decoded->release();ios7leo_root_file_status();
+ decoded->release();
+#else
+ /* Dempsey: the catalogue class-name registry is not usable, so the file
+  * device and its storage driver are instantiated directly once the raw
+  * SD media exists (see dempsey_attach_leo_hfs).  Only the status lock and
+  * counters are needed here. */
+ IOLog("Leo root-file: direct instantiation mode\n");
+#endif
+ ios7leo_root_file_status();
 }
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+/* Called from dempsey_register_sdcc2() after the raw SD media has been
+ * published.  Build the same stack the catalogue would build on Leo, but
+ * without relying on name based matching. */
+extern "C" bool dempsey_attach_leo_hfs(IORegistryEntry *entry)
+{
+ IOMedia *raw=OSDynamicCast(IOMedia,entry);
+ if(!raw||!raw->isWhole()||!raw->getProvider()){
+  IOLog("Leo root-file: no whole raw media (%p)\n",entry);return false;
+ }
+ IOS7LeoHFSFile *file=new IOS7LeoHFSFile;
+ if(!file)return false;
+ if(!file->init()||!file->attach(raw)||!file->start(raw)){
+  IOLog("Leo root-file: file device start failed\n");
+  if(file->getProvider())file->detach(raw);
+  file->release();return false;
+ }
+ IOS7LeoHFSDriver *driver=new IOS7LeoHFSDriver;
+ if(!driver){file->detach(raw);file->release();return false;}
+ if(!driver->init()||!driver->attach(file)||!driver->start(file)){
+  IOLog("Leo root-file: HFS driver start failed\n");
+  if(driver->getProvider())driver->detach(file);
+  driver->release();file->detach(raw);file->release();return false;
+ }
+ IORegistryEntry *media=driver->getChildEntry(gIOServicePlane);
+ IOLog("Leo root-file: attached raw=%s hfs-media=%s\n",
+  raw->getName()?raw->getName():"?",
+  media&&media->getName()?media->getName():"none");
+ return true;
+}
+#endif
 #endif

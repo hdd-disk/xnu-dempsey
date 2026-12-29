@@ -78,7 +78,7 @@ Lbzeroengine:
 L_64ormorealigned:
 
 	/* we need some registers, avoid r7 (frame pointer) and r9 (thread register) */
-	stmfd	sp!, { r4-r6, r8, r10-r11 }
+	stmdb	sp!, { r4-r6, r8, r10-r11 }
 	mov		r4, r2
 	mov		r5, r2
 	mov		r6, r2
@@ -96,7 +96,7 @@ L_64loop:
 	bge		L_64loop
 
 	/* restore the saved regs */
-	ldmfd	sp!, { r4-r6, r8, r10-r11 }
+	ldmia	sp!, { r4-r6, r8, r10-r11 }
 
 	/* check for completion (had previously subtracted an extra 64 from len) */
 	adds	r1, r1, #64

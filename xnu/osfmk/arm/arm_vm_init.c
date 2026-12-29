@@ -306,16 +306,18 @@ static void verify_lowGlo(void)
 void arm_vm_init(uint32_t mem_limit, boot_args * args)
 {
     uint32_t gMemSize;
-
+    extern void PE_early_puts(char *);
     /*
      * ARM vm init starting up. 
      */
-    kdb_printf("\tboot_args:               0x%08x\n"
-               "\tboot_args->virtBase:     0x%08x\n"
-               "\tboot_args->physBase:     0x%08x\n"
-               "\tboot_args->topOfKernel:  0x%08x\n"
-               "\tboot_args->memSize:      0x%08x\n", (unsigned int)args, args->virtBase,
-               args->physBase, args->topOfKernelData, args->memSize);
+    {
+        extern void Dempsey_early_hex(const char *, uint32_t);
+        Dempsey_early_hex("boot_args = ", (uint32_t)args);
+        Dempsey_early_hex("virtBase = ", args->virtBase);
+        Dempsey_early_hex("physBase = ", args->physBase);
+        Dempsey_early_hex("topOfKernel = ", args->topOfKernelData);
+        Dempsey_early_hex("memSize = ", args->memSize);
+    }
 
     /*
      * Set up some globals. 
@@ -334,15 +336,11 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
 
     identityBaseVA = gVirtBase;
     identityCachePA = cpu_ttb + L1_SIZE;    /* After the first initial TTB. */
-    kdb_printf("arm_vm_init: L2 address for identity mappings...\n"
-               "\tmapping VA: 0x%08x\n" "\tmapping PA: 0x%08x\n",
-               identityBaseVA, identityCachePA);
+    PE_early_puts("arm_vm_init: L2 identity\n");
 
     managedBaseVA = MANAGED_BASE;
     managedCachePA = identityCachePA + l2_size(gMemSize);
-    kdb_printf("arm_vm_init: L2 address for kernel managed mappings...\n"
-               "\tmapping VA: 0x%08x\n" "\tmapping PA: 0x%08x\n", managedBaseVA,
-               managedCachePA);
+    PE_early_puts("arm_vm_init: L2 managed\n");
 
     /*
      * Bit generous.. 
@@ -352,32 +350,29 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
     /*
      * Configure tables for identity mapping.. 
      */
-    kdb_printf("arm_vm_init: configuring tables for identity mapping...\n");
+    PE_early_puts("arm_vm_init: config tables\n");
     l2_cache_to_range(identityCachePA, identityBaseVA, phys_to_virt(cpu_ttb),
                       gMemSize, TRUE);
-
     l2_cache_to_range(managedCachePA, managedBaseVA, phys_to_virt(cpu_ttb),
                       gMemSize, TRUE);
 
     /*
      * Create the first identity mappings. 
      */
-    kdb_printf
-        ("arm_vm_init: creating main identity mapping (section offset is 0x%x).\n",
-         sectionOffset);
+    PE_early_puts("arm_vm_init: creating identity mapping\n");
     l2_map_linear_range(identityCachePA, gPhysBase - sectionOffset,
                         gPhysBase + gMemSize);
 
     /*
      * Set high exception vectors.. Steal one page from first_avail. 
      */
-    kdb_printf("arm_vm_init: exception vectors are at 0x%08x.\n",
-               (uint32_t)&ExceptionVectorsBase);
+    PE_early_puts("arm_vm_init: exception vectors\n");
 
     /*
      * Map them... 
      */
     vm_offset_t *vecpt_start = (vm_offset_t *)(first_avail), *vectp, *va_vecpt;
+    bzero((void *)phys_to_virt(vecpt_start), L2_SIZE);
     vectp = (vm_offset_t *)addr_to_tte(phys_to_virt(cpu_ttb), VECTORS_BASE);
     *vectp = (((uint32_t) vecpt_start) | L1_TYPE_PTE);
     va_vecpt = (vm_offset_t *)(phys_to_virt(vecpt_start) + pte_offset(VECTORS_BASE));
@@ -404,22 +399,67 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
     /*
      * Clean caches and flush TLBs.. 
      */
-    kdb_printf("arm_vm_init: switching translation-tables now...\n");
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    /*
+     * The early console keeps writing to the panel buffer while the new
+     * translation tables are in use. Map that buffer as device memory in
+     * the new L1 table, the same way locore.s did for the old one, so the
+     * log keeps scrolling instead of faulting after the switch.
+     */
+    {
+        uint32_t fb = args->Video.v_baseAddr;
+        uint32_t i;
+        volatile uint32_t *l1 = (volatile uint32_t *)phys_to_virt(cpu_ttb);
+
+        for (i = 0; i < 4; i++)
+            l1[(fb + i * 0x100000U) >> 20] =
+                (fb + i * 0x100000U) | 0x402U;
+    }
+#endif
+#ifdef BOARD_CONFIG_MSM8226_DEMPSEY
+    /*
+     * The loader places the device tree right behind the image of the
+     * kernel, inside the memory window, so the linear mapping above
+     * already covers it. Only map the section here if the loader put the
+     * tree outside the window, where the linear mapping does not reach:
+     * overwriting an entry of the linear map with a device mapping would
+     * throw away a perfectly good normal mapping.
+     */
+    {
+        uint32_t dt_va = (uint32_t)(uintptr_t)args->deviceTreeP;
+        uint32_t identity_end = identityBaseVA + gMemSize;
+
+        if (dt_va < identityBaseVA || dt_va >= identity_end) {
+            uint32_t dt_pa = dt_va - gVirtBase + gPhysBase;
+            volatile uint32_t *l1 =
+                (volatile uint32_t *)phys_to_virt(cpu_ttb);
+
+            l1[dt_va >> 20] = (dt_pa & ~0x000FFFFFU) | 0x402U;
+            PE_early_puts("arm_vm_init: dt mapped\n");
+        }
+    }
+#endif
+    PE_early_puts("arm_vm_init: switching ttb\n");
     set_mmu_ttb(cpu_ttb);
+    PE_early_puts("arm_vm_init: ttb set\n");
     set_mmu_ttb_alt(cpu_ttb);
+    PE_early_puts("arm_vm_init: ttb alt set\n");
     set_mmu_ttbcr(2);
+    PE_early_puts("arm_vm_init: ttbcr set\n");
     flush_mmu_tlb();
+    PE_early_puts("arm_vm_init: tlb flushed\n");
 
     /*
      * Set settings for pmap. 
      */
+    PE_early_puts("arm_vm_init: before pmap settings\n");
     kernel_pmap->pm_l1_phys = cpu_ttb;
     kernel_pmap->pm_l1_virt = phys_to_virt(cpu_ttb);
 
     /*
      * Set up segment information. 
      */
-    kdb_printf("arm_vm_init: setting up segment information...\n");
+    PE_early_puts("arm_vm_init: segment info\n");
     sectTEXTB =
         (vm_offset_t) (uint32_t *) getsegdatafromheader(&_mh_execute_header,
                                                         "__TEXT",
@@ -467,26 +507,34 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
     sectCONSTB = (vm_offset_t) sectDCONST->addr;
     sectSizeConst = sectDCONST->size;
     sconstdata = sectCONSTB;
+    PE_early_puts("arm_vm_init: econstdata\n");
+    {
+        extern void Dempsey_early_hex(const char *, uint32_t);
+        Dempsey_early_hex("segDATA = ", (uint32_t)segDATA);
+        Dempsey_early_hex("sectDCONST = ", (uint32_t)sectDCONST);
+        Dempsey_early_hex("sectCONSTB = ", (uint32_t)sectCONSTB);
+        Dempsey_early_hex("sectSizeConst = ", (uint32_t)sectSizeConst);
+    }
     econstdata = sectCONSTB + sectSizeConst;
 
-    if (sectSizeConst & PAGE_MASK) {
-        kernel_section_t *ns = nextsect(segDATA, sectDCONST);
-        if (ns && !(ns->addr & PAGE_MASK))
-            doconstro_override = TRUE;
-    } else
-        doconstro_override = TRUE;
+    doconstro_override = TRUE;
 
     /*
      * Bootstrap pmap. 
      */
     uint32_t bootstrap_addr = managedBaseVA + 0x1000;
+    PE_early_puts("arm_vm_init: before pmap_bootstrap\n");
     pmap_bootstrap(gMemSize, (vm_offset_t *) & bootstrap_addr, 0);
+    PE_early_puts("arm_vm_init: pmap_bootstrap done\n");
 
     /*
      * Subsystems. 
      */
+    PE_early_puts("arm_vm_init: printf_init\n");
     printf_init();
+    PE_early_puts("arm_vm_init: printf_init done\n");
     panic_init();
+    PE_early_puts("arm_vm_init: panic_init done\n");
 
     PE_init_kprintf(TRUE);
     kprintf("kprintf initialized!\n");

@@ -12,7 +12,8 @@ OBJS = externs.o main.o mkglue.o mkheaders.o mkioconf.o mkmakefile.o	\
 
 $(OBJS): $(SOURCE)/config.h
 
-CFLAGS = -isysroot $(HOST_SDKROOT) -g -O0 -I$(SOURCE) -I.
+CFLAGS = -isysroot $(HOST_SDKROOT) -g -O0 -std=gnu89 \
+	  -Wno-implicit-function-declaration -I$(SOURCE) -I.
 
 WARNFLAGS = -Wall
 

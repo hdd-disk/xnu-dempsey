@@ -15,7 +15,7 @@
 EnterARM(__udivsi3)
   cmp  r1, #0
   cmpne  r0, #0
-  stmfd  sp!, {r4, r5, r7, lr}
+  stmdb  sp!, {r4, r5, r7, lr}
   add  r7, sp, #8
   beq  l2
   clz  r2, r1
@@ -46,7 +46,7 @@ l8:
   mov  r3, r2, asl #1
   bne  l9
   orr  r0, r3, lr
-  ldmfd  sp!, {r4, r5, r7, pc}
+  ldmia  sp!, {r4, r5, r7, pc}
 l2:
   mov  r0, #0
-  ldmfd  sp!, {r4, r5, r7, pc}
+  ldmia  sp!, {r4, r5, r7, pc}

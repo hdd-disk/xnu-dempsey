@@ -276,6 +276,132 @@ ios7leo_installd_fault(thread_t thread, const abort_information_context_t *ctx,
 #endif
 
 static int __abort_count = 0;
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+/**
+ * dempsey_dump_fault
+ *
+ * Dump the translation-table state for a faulting address.  Uses printf()
+ * rather than kprintf(): pmap.c compiles kprintf() out, but printf() is
+ * live here.
+ */
+static void
+dempsey_dump_fault(vm_map_t map, uint32_t dfar, uint32_t dfsr,
+                   abort_information_context_t *ctx, thread_t thread,
+                   const char *where)
+{
+    static int reports;
+    pmap_t pm = PMAP_NULL;
+    uint32_t ttbr0, ttbr1, ttbcr;
+    uint32_t idx = (dfar >> 20) & 0xfff;
+    uint32_t l1a = 0, l1p = 0, l2a = 0, l2p = 0;
+
+    if (reports >= 6)
+        return;
+    reports++;
+
+    __asm__ __volatile__("mrc p15, 0, %0, c2, c0, 0" : "=r"(ttbr0));
+    __asm__ __volatile__("mrc p15, 0, %0, c2, c0, 1" : "=r"(ttbr1));
+    __asm__ __volatile__("mrc p15, 0, %0, c2, c0, 2" : "=r"(ttbcr));
+
+    if ((map != VM_MAP_NULL) && (map->pmap != PMAP_NULL)) {
+        pm = map->pmap;
+        if (pm->pm_l1_virt != 0) {
+            l1p = *(volatile uint32_t *)(pm->pm_l1_virt + (idx << 2));
+            if ((l1p & 3) == 1)
+                l2p = *(volatile uint32_t *)(phys_to_virt(l1p & 0xfffffc00) +
+                                             (((dfar >> 12) & 0xff) << 2));
+        }
+    }
+
+    if (ttbr0 != 0) {
+        l1a = *(volatile uint32_t *)(phys_to_virt(ttbr0 & 0xfffff000u) +
+                                     (idx << 2));
+        if ((l1a & 3) == 1)
+            l2a = *(volatile uint32_t *)(phys_to_virt(l1a & 0xfffffc00) +
+                                         (((dfar >> 12) & 0xff) << 2));
+    }
+
+    printf("Dempsey: %s#%d va=%08x dfsr=%x cpsr=%08x pc=%08x lr=%08x sp=%08x\n",
+           where, reports, dfar, dfsr, ctx->cpsr, ctx->pc, ctx->lr, ctx->sp);
+    printf("Dempsey:   th=%p map=%p pm=%p usrpm=%p rec=%p\n",
+           thread, map, pm, current_cpu_datap()->user_pmap, thread->recover);
+    printf("Dempsey:   ttbr0=%08x ttbr1=%08x ttbcr=%x pml1=%08x l1a=%08x l1p=%08x l2a=%08x l2p=%08x\n",
+           ttbr0, ttbr1, ttbcr, pm ? (uint32_t)pm->pm_l1_phys : 0u,
+           l1a, l1p, l2a, l2p);
+    {
+        uint32_t sctlr, prrr, nmrr;
+
+        __asm__ __volatile__("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+        __asm__ __volatile__("mrc p15, 0, %0, c10, c2, 0" : "=r"(prrr));
+        __asm__ __volatile__("mrc p15, 0, %0, c10, c2, 1" : "=r"(nmrr));
+        printf("Dempsey:   sctlr=%08x prrr=%08x nmrr=%08x (tre=%d c=%d)\n",
+               sctlr, prrr, nmrr, (sctlr >> 28) & 1, (sctlr >> 2) & 1);
+    }
+}
+
+/**
+ * dempsey_publish_pte
+ *
+ * Diagnostic: make the descriptors that describe the faulting address
+ * coherent with a hardware table walk that reads through the data cache.
+ *
+ * The walker is configured as cacheable by TTBR0 (IRGN/RGN = write-back),
+ * so if the kernel's own mapping of the translation tables is not cacheable
+ * the descriptors it stores never reach the cache line the walker reads.
+ * Dropping the cached copy, re-storing the authoritative value and then
+ * cleaning it to the point of coherency repairs that for both directions of
+ * the mismatch.  If the fault survives this, the walker is not reading this
+ * pmap's first level table at all.
+ */
+static void
+dempsey_publish_pte(vm_map_t map, uint32_t va)
+{
+    pmap_t pm;
+    volatile uint32_t *l1p;
+    volatile uint32_t *l2p = NULL;
+    uint32_t v1, v2 = 0;
+    uint32_t zero = 0;
+
+    if ((map == VM_MAP_NULL) || (map->pmap == PMAP_NULL))
+        return;
+
+    pm = map->pmap;
+    if (pm->pm_l1_virt == 0)
+        return;
+
+    l1p = (volatile uint32_t *)(pm->pm_l1_virt + (((va >> 20) & 0xfff) << 2));
+    v1 = *l1p;
+
+    if ((v1 & 3) == 1) {
+        l2p = (volatile uint32_t *)(phys_to_virt(v1 & 0xfffffc00) +
+                                    (((va >> 12) & 0xff) << 2));
+        v2 = *l2p;
+    }
+
+    /* Discard whatever the cache currently holds for the descriptors. */
+    __asm__ __volatile__("mcr p15, 0, %0, c7, c6, 1" :: "r"((uint32_t)l1p) : "memory");
+    if (l2p)
+        __asm__ __volatile__("mcr p15, 0, %0, c7, c6, 1" :: "r"((uint32_t)l2p) : "memory");
+    __asm__ __volatile__("dsb sy" ::: "memory");
+
+    /* Re-store them, then clean them to the point of coherency. */
+    *l1p = v1;
+    if (l2p)
+        *l2p = v2;
+
+    __asm__ __volatile__("mcr p15, 0, %0, c7, c14, 1" :: "r"((uint32_t)l1p) : "memory");
+    if (l2p)
+        __asm__ __volatile__("mcr p15, 0, %0, c7, c14, 1" :: "r"((uint32_t)l2p) : "memory");
+    __asm__ __volatile__("dsb sy" ::: "memory");
+
+    __asm__ __volatile__("mcr p15, 0, %0, c8, c7, 0" :: "r"(zero) : "memory");
+    __asm__ __volatile__("dsb sy\n\tisb sy" ::: "memory");
+
+    printf("Dempsey: pub va=%x l1=%x l2=%x\n", va, v1, v2);
+}
+#endif /* BOARD_CONFIG_MSM8226_DEMPSEY */
+
 void sleh_abort(void *context, int reason)
 {
 #if BOARD_CONFIG_QSD8250_LEO
@@ -423,11 +549,29 @@ void sleh_abort(void *context, int reason)
                  * Attempt to fault the page.
                  */
                 __abort_count--;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+                dempsey_dump_fault(map, dfar, dfsr, arm_ctx, thread, "kdata-in");
+#endif
                 code =
                     vm_fault(map, vm_map_trunc_page(dfar),
                              (dfsr & 0x800) ? (VM_PROT_READ | VM_PROT_WRITE)
                              : (VM_PROT_READ), FALSE, THREAD_UNINT, NULL,
                              vm_map_trunc_page(0));
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+                {
+                    static int dempsey_vmf_reports;
+
+                    if (dempsey_vmf_reports < 3) {
+                        dempsey_vmf_reports++;
+                        printf("Dempsey: vm_fault(map=%p, %08x) -> %d\n",
+                               map, dfar, code);
+                    }
+                    dempsey_dump_fault(map, dfar, dfsr, arm_ctx, thread,
+                                       "kdata-out");
+                    if (code == KERN_SUCCESS)
+                        dempsey_publish_pte(map, dfar);
+                }
+#endif
 
                 if (code != KERN_SUCCESS) {
                     /*

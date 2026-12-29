@@ -114,6 +114,18 @@ void PE_init_platform(boolean_t vm_initialized, void *_args)
         PE_state.bootArgs = _args;
         PE_state.deviceTreeHead = args->deviceTreeP;
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        {
+            /*
+             * Lumia 640: map the panel buffer and publish the geometry
+             * before the VM exists. The buffer is mapped device-nGnRE by
+             * osfmk/arm/locore.s, so the early console writes straight
+             * into the framebuffer the display controller scans out.
+             */
+            extern void Dempsey_early_platform_init(boot_args *);
+            Dempsey_early_platform_init(args);
+        }
+#else
         PE_state.video.v_baseAddr = args->Video.v_baseAddr;
         PE_state.video.v_rowBytes = args->Video.v_rowBytes;
         PE_state.video.v_width = args->Video.v_width;
@@ -122,6 +134,7 @@ void PE_init_platform(boolean_t vm_initialized, void *_args)
         PE_state.video.v_display = args->Video.v_display;
 
         strncpy(PE_state.video.v_pixelFormat, "PPPPPPPP", 8);
+#endif
 
         BootArgs = args;
     }
@@ -131,6 +144,20 @@ void PE_init_platform(boolean_t vm_initialized, void *_args)
          * Initialize the device tree crap. 
          */
         PE_early_puts("PE_init_platform: Initializing device tree\n");
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        {
+            /*
+             * Check the tree the loader handed over and keep a copy in the
+             * kernel: the platform expert matches on its root compatible
+             * property, so a wrong pointer or a lost tree has to be caught
+             * here with a readable panic, not later as "Unable to find
+             * driver for this platform".
+             */
+            extern void *Dempsey_validate_device_tree(void *, unsigned int);
+            PE_state.deviceTreeHead = Dempsey_validate_device_tree(
+                PE_state.deviceTreeHead, args->deviceTreeLength);
+        }
+#endif
         DTInit(PE_state.deviceTreeHead);
 
         PE_early_puts("PE_init_platform: Calling pe_identify_machine\n");
@@ -143,12 +170,15 @@ void PE_init_platform(boolean_t vm_initialized, void *_args)
         pe_initialized = 1;
 
         kprintf("PE_init_platform: It sure is great to get out of that bag.\n");
+        PE_early_puts("PE_init_platform: kprintf done\n");
         PE_init_SocSupport();
+        PE_early_puts("PE_init_platform: SocSupport done\n");
 
         /*
          * Reset kputc. 
          */
         PE_kputc = gPESocDispatch.uart_putc;
+        PE_early_puts("PE_init_platform: kputc set\n");
         unsigned int boot_arg;
 
 #ifndef BOARD_CONFIG_QSD8250_LEO
@@ -158,10 +188,12 @@ void PE_init_platform(boolean_t vm_initialized, void *_args)
 
         if (PE_parse_boot_argn("silence_kprintf", &boot_arg, sizeof(boot_arg)))
             PE_kputc = null_putc;
+        PE_early_puts("PE_init_platform: boot args parsed\n");
 
         /*
          * XXX: Real iOS kernel does iBoot/debug-enabled init after the DTInit call. 
          */
+        PE_early_puts("PE_init_platform: before DTLookupEntry\n");
         if (kSuccess == DTLookupEntry(NULL, "/chosen", &entry)) {
             /*
              * What's the iBoot version on this bad boy? 
@@ -179,7 +211,9 @@ void PE_init_platform(boolean_t vm_initialized, void *_args)
             }
         }
 
+        PE_early_puts("PE_init_platform: before pe_arm_init_interrupts\n");
         pe_arm_init_interrupts(NULL);
+        PE_early_puts("PE_init_platform: after pe_arm_init_interrupts\n");
     }
 }
 

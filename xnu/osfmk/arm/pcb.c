@@ -191,8 +191,19 @@ thread_t machine_switch_context(thread_t old, thread_continue_t continuation,
     pmap_t new_pmap;
     cpu_data_t *datap;
     register thread_t retval;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    static int dempsey_switch_debug = 0;
+    int dempsey_verbose = (dempsey_switch_debug < 8);
+#endif
 
     kprintf("machine_switch_context: %p -> %p (cont: %p)\n", old, new, continuation);
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    if (dempsey_verbose) {
+        dempsey_switch_debug++;
+        kprintf("Dempsey: switch: entered\n");
+    }
+#endif
 
     if (old == new)
         panic("machine_switch_context: old = new thread (%p %p)", old, new);
@@ -204,6 +215,10 @@ thread_t machine_switch_context(thread_t old, thread_continue_t continuation,
     datap->new_thread = new;
 
     save_vfp_context(old);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    if (dempsey_verbose)
+        kprintf("Dempsey: switch: vfp saved\n");
+#endif
 
     new_pmap = vm_map_pmap(new->map);
     if (vm_map_pmap(old->map) != new_pmap) {
@@ -211,9 +226,17 @@ thread_t machine_switch_context(thread_t old, thread_continue_t continuation,
             pmap_switch(new_pmap);
         }
     }
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    if (dempsey_verbose)
+        kprintf("Dempsey: switch: pmap switched\n");
+#endif
 
     retval = Switch_context(old, continuation, new);
     assert(retval != NULL);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    if (dempsey_verbose)
+        kprintf("Dempsey: switch: resumed old=%p\n", old);
+#endif
 
     return (retval);
 }

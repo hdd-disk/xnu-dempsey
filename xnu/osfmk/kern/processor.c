@@ -83,6 +83,9 @@
  * Exported interface
  */
 #include <mach/mach_host_server.h>
+
+extern void Dempsey_early_hex(const char *, uint32_t);
+extern void Dempsey_early_puts(const char *);
 #include <mach/processor_set_server.h>
 
 struct processor_set	pset0;
@@ -117,18 +120,26 @@ kern_return_t	processor_set_things(
 void
 processor_bootstrap(void)
 {
+	extern void Dempsey_early_hex(const char *, uint32_t);
+	Dempsey_early_puts("pb: start\n");
 	pset_init(&pset0, &pset_node0);
+	Dempsey_early_puts("pb: pset_init done\n");
 	pset_node0.psets = &pset0;
+	Dempsey_early_puts("pb: pset_node0 done\n");
 
 	simple_lock_init(&pset_node_lock, 0);
+	Dempsey_early_puts("pb: pset_node_lock done\n");
 
 	queue_init(&tasks);
 	queue_init(&terminated_tasks);
 	queue_init(&threads);
+	Dempsey_early_puts("pb: queue_init done\n");
 
 	simple_lock_init(&processor_list_lock, 0);
+	Dempsey_early_puts("pb: processor_list_lock done\n");
 
 	master_processor = cpu_to_processor(master_cpu);
+	Dempsey_early_hex("pb: master_processor = ", (uint32_t)master_processor);
 
 	processor_init(master_processor, master_cpu, &pset0);
 }
@@ -146,9 +157,16 @@ processor_init(
 {
 	spl_t		s;
 
+	extern void Dempsey_early_hex(const char *, uint32_t);
+	Dempsey_early_hex("pi: processor      = ", (uint32_t)processor);
+	Dempsey_early_hex("pi: master_processor = ", (uint32_t)master_processor);
+
 	if (processor != master_processor) {
 		/* Scheduler state deferred until sched_init() */
+		Dempsey_early_hex("pi: calling SCHED(pi)", (uint32_t)SCHED(processor_init));
 		SCHED(processor_init)(processor);
+	} else {
+		Dempsey_early_puts("pi: skipping SCHED for master\n");
 	}
 
 	processor->state = PROCESSOR_OFF_LINE;
@@ -186,6 +204,9 @@ processor_init(
 	processor_list_tail = processor;
 	processor_count++;
 	simple_unlock(&processor_list_lock);
+
+	extern void Dempsey_early_puts(const char *);
+	Dempsey_early_puts("pi: end\n");
 }
 
 void

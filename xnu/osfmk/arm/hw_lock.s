@@ -132,10 +132,10 @@ EnterARM(hw_lock_to)
     beq     hw_lock_to_enable_preempt
     bx      lr
 hw_lock_to_enable_preempt:
-    stmfd   sp!, {r0,r1,r7,lr}
+    stmdb   sp!, {r0,r1,r7,lr}
     add     r7, sp, #8
     blx     __enable_preemption
-    ldmfd   sp!, {r0,r1,r7,lr}
+    ldmia   sp!, {r0,r1,r7,lr}
     bx      lr
 
 /**
@@ -259,10 +259,10 @@ rwldstore:
     movs        r12, r12
     moveq       r0, r3
     bxeq        lr
-    stmfd       sp!,{r0,r3,r7,lr}
+    stmdb       sp!,{r0,r3,r7,lr}
     add         r0, r0, #8
     blx         _thread_wakeup
-    ldmfd       sp!,{r0,r3,r7,lr}
+    ldmia       sp!,{r0,r3,r7,lr}
     mov         r0, r3
     bx          lr
 rwldpanic:
@@ -380,7 +380,7 @@ lmuslow:
 #ifdef NO_EXCLUSIVES
     msr         cpsr_cf, r9
 #endif
-    stmfd       sp!,{r0,r1,r7,lr}
+    stmdb       sp!,{r0,r1,r7,lr}
     add         r7, sp, #8
     LoadLockHardwareRegister(r12)
     IncrementPreemptLevel(r12, r2)
@@ -393,7 +393,7 @@ lmuslow:
     ands        r2, r3, #2
     beq         lmupanic
     blx         _lck_mtx_unlock_wakeup
-    ldmfd       sp!,{r0,r1,r7,lr}
+    ldmia       sp!,{r0,r1,r7,lr}
     ldr         r1, [r0]
     and         r3, r1, #2
     str         r3, [r0]
@@ -434,7 +434,7 @@ mlckslow:
 #ifdef NO_EXCLUSIVES
     msr     cpsr_cf, r2
 #endif
-    stmfd   sp!,{r0,r1,r7,lr}
+    stmdb   sp!,{r0,r1,r7,lr}
     add     r7, sp, #8
     LoadLockHardwareRegister(r12)
     IncrementPreemptLevel(r12, r2)
@@ -447,7 +447,7 @@ mlckslow:
     str     r3, [r0]
     blx     _lck_mtx_lock_acquire
     ands    r0, r0, r0
-    ldmfd   sp!,{r0,r1,r7,lr}
+    ldmia   sp!,{r0,r1,r7,lr}
     LoadLockHardwareRegister(r12)
     mov     r3, r12
     orrne   r3, r3, #2
@@ -462,7 +462,7 @@ mlckwait:
 #endif
     str     r3, [r0]
     blx     _lck_mtx_lock_wait
-    ldmfd   sp!,{r0,r1,r7,lr}
+    ldmia   sp!,{r0,r1,r7,lr}
     LoadLockHardwareRegister(r12)
     b       mlckretry
 mlckpanic:
@@ -502,7 +502,7 @@ lmtslow:
     msr         cpsr_cf, r2
 #endif
     mov         r1, #0
-    stmfd       sp!, {r0,r1,r7,lr}
+    stmdb       sp!, {r0,r1,r7,lr}
     add         r7, sp, #8
     IncrementPreemptLevel(r12, r2)
     ldr         r3, [r0]
@@ -514,17 +514,17 @@ lmtslow:
     str         r3, [r0]
     blx         _lck_mtx_lock_acquire
     ands        r0, r0, r0
-    ldmfd       sp!,{r0,r1,r7,lr}
+    ldmia       sp!,{r0,r1,r7,lr}
     LoadLockHardwareRegister(r12)
     mov         r3, r12
     orrne       r3, r3, #2
     str         r3, [r0]
     mov         r1, #1
-    stmfd       sp!,{r0,r1,r7,lr}
+    stmdb       sp!,{r0,r1,r7,lr}
     add         r7, sp, #8
 lmtret:
     bl          __enable_preemption
-    ldmfd       sp!,{r0,r1,r7,lr}
+    ldmia       sp!,{r0,r1,r7,lr}
     mov         r0, r1
     bx          lr
 lmtpanic:

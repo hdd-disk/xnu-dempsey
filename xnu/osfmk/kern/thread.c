@@ -170,6 +170,10 @@ void init_thread_ledgers(void);
 void
 thread_bootstrap(void)
 {
+	extern void PE_early_puts(char *s);
+
+	PE_early_puts("thread_bootstrap: entry\n");
+
 	/*
 	 *	Fill in a template thread for fast initialization.
 	 */
@@ -226,6 +230,7 @@ thread_bootstrap(void)
 
 	thread_template.sched_call = sched_call_null;
 
+	PE_early_puts("thread_bootstrap: timers\n");
 	timer_init(&thread_template.user_timer);
 	timer_init(&thread_template.system_timer);
 	thread_template.user_timer_save = 0;
@@ -275,8 +280,22 @@ thread_bootstrap(void)
 	thread_template.saved_importance = 0;
 #endif /* CONFIG_EMBEDDED */
 
-	init_thread = thread_template;
+	PE_early_puts("thread_bootstrap: template copy\n");
+	{
+		volatile unsigned char *src = (volatile unsigned char *)&thread_template;
+		volatile unsigned char *dst = (volatile unsigned char *)&init_thread;
+		unsigned long i;
+
+		for (i = 0; i < sizeof(init_thread); i++) {
+			dst[i] = src[i];
+			if ((i & 0x7f) == 0)
+				PE_early_puts(".");
+		}
+		PE_early_puts("\n");
+	}
+	PE_early_puts("thread_bootstrap: set current thread\n");
 	machine_set_current_thread(&init_thread);
+	PE_early_puts("thread_bootstrap: done\n");
 }
 
 void

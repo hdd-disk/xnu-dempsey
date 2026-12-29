@@ -1391,6 +1391,10 @@ mbinit(void)
 
 	/* Setup the mbuf table */
 	mbuf_table_init();
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: mbinit start nmbclusters=%u minbigcl=%u mincl=%u\n",
+	    nmbclusters, m_minlimit(MC_BIGCL), m_minlimit(MC_CL));
+#endif
 
 	/* Global lock for common layer */
 	mbuf_mlock_grp_attr = lck_grp_attr_alloc_init();
@@ -1469,15 +1473,40 @@ mbinit(void)
 	if (initmcl < m_minlimit(MC_BIGCL))
 		initmcl = m_minlimit(MC_BIGCL);
 
+	/* Ensure MC_BIGCL has enough slabs to satisfy MC_CL minlimit */
+	if (m_minlimit(MC_CL) > 0 && initmcl == 0) {
+		initmcl = (m_minlimit(MC_CL) + NCLPBG - 1) / NCLPBG;
+		if (initmcl > m_maxlimit(MC_BIGCL))
+			initmcl = m_maxlimit(MC_BIGCL);
+	}
+
 	lck_mtx_lock(mbuf_mlock);
 
 	/*
 	 * For classes with non-zero minimum limits, populate their freelists
 	 * so that m_total(class) is at least m_minlimit(class).
 	 */
-	VERIFY(m_total(MC_BIGCL) == 0 && m_minlimit(MC_BIGCL) != 0);
-	freelist_populate(m_class(MC_BIGCL), initmcl, M_WAIT);
-	VERIFY(m_total(MC_BIGCL) >= m_minlimit(MC_BIGCL));
+	if (initmcl > 0) {
+		VERIFY(m_total(MC_BIGCL) == 0);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+		printf("Dempsey: mbinit freelist_populate(%u) begin\n", initmcl);
+#endif
+		freelist_populate(m_class(MC_BIGCL), initmcl, M_WAIT);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+		printf("Dempsey: mbinit freelist_populate done total=%d\n",
+		    m_total(MC_BIGCL));
+#endif
+		VERIFY(m_total(MC_BIGCL) >= initmcl);
+	}
+
+	/* Fallback: if MC_BIGCL is still empty but MC_CL needs clusters,
+	 * force allocation of at least one 4KB slab */
+	if (m_total(MC_BIGCL) == 0 && m_minlimit(MC_CL) > 0) {
+		IOLog("mbinit: MC_BIGCL empty, forcing allocation for MC_CL\n");
+		freelist_populate(m_class(MC_BIGCL), 1, M_WAIT);
+		IOLog("mbinit: after fallback, MC_BIGCL total=%d\n", m_total(MC_BIGCL));
+	}
+
 	freelist_init(m_class(MC_CL));
 
 	for (m = 0; m < NELEM(mbuf_table); m++) {
@@ -1539,6 +1568,10 @@ mbinit(void)
 	 * before alignment is not saved.
 	 */
 	ncpu = ml_get_max_cpus();
+	if (ncpu < 1) {
+		/* Never size the per-CPU statistics array for zero CPUs. */
+		ncpu = 1;
+	}
 	MALLOC(buf, void *, MBUF_MTYPES_SIZE(ncpu) + CPU_CACHE_SIZE,
 	    M_TEMP, M_WAITOK);
 	VERIFY(buf != NULL);
@@ -2668,6 +2701,7 @@ m_clalloc(const u_int32_t num, const int wait, const u_int32_t bufsize)
 		}
 
 		if (page == 0) {
+			IOLog("m_clalloc: kmem_mb_alloc FAILED for size=%d, bufsize=%d\n", size, bufsize);
 			lck_mtx_lock(mbuf_mlock);
 			goto out;
 		}
@@ -2998,12 +3032,13 @@ freelist_init(mbuf_class_t class)
 
 	VERIFY(class == MC_CL || class == MC_BIGCL);
 	VERIFY(m_total(class) == 0);
-	VERIFY(m_minlimit(class) > 0);
 
-	while (m_total(class) < m_minlimit(class))
-		(void) freelist_populate(class, m_minlimit(class), M_WAIT);
+	if (m_minlimit(class) > 0) {
+		while (m_total(class) < m_minlimit(class))
+			(void) freelist_populate(class, m_minlimit(class), M_WAIT);
 
-	VERIFY(m_total(class) >= m_minlimit(class));
+		VERIFY(m_total(class) >= m_minlimit(class));
+	}
 }
 
 /*

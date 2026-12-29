@@ -1924,6 +1924,17 @@ thread_select_idle(
 	 *	Enable interrupts and perform idling activities.  No
 	 *	preemption due to TH_IDLE being set.
 	 */
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_tsi_debug = 0;
+
+		if (dempsey_tsi_debug < 4) {
+			dempsey_tsi_debug++;
+			printf("Dempsey: thread_select_idle -> processor_idle (thread %p state 0x%x)\n",
+			       thread, thread ? thread->state : 0);
+		}
+	}
+#endif
 	spllo(); new_thread = processor_idle(thread, processor);
 
 	/*
@@ -2096,6 +2107,18 @@ thread_invoke(
 	thread_continue_t	continuation = self->continuation;
 	void				*parameter = self->parameter;
 	processor_t			processor;
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_invoke_debug = 0;
+
+		if (dempsey_invoke_debug < 8) {
+			dempsey_invoke_debug++;
+			printf("Dempsey: thread_invoke self=%p new=%p cont=%p\n",
+			       self, thread, continuation);
+		}
+	}
+#endif
 
 	if (get_preemption_level() != 0) {
 		int pl = get_preemption_level();
@@ -2567,6 +2590,17 @@ thread_block_reason(
 
 	s = splsched();
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_block_debug = 0;
+
+		if (dempsey_block_debug < 8) {
+			dempsey_block_debug++;
+			printf("Dempsey: thread_block self=%p cont=%p\n", self, continuation);
+		}
+	}
+#endif
+
     if (!(reason & AST_PREEMPT))
 		funnel_release_check(self, 2);
 
@@ -2594,6 +2628,20 @@ thread_block_reason(
         ios7leo_frontier_wait(self);
 #endif
 		new_thread = thread_select(self, processor);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+		{
+			static int dempsey_select_debug = 0;
+
+			if (dempsey_select_debug < 8) {
+				dempsey_select_debug++;
+				printf("Dempsey: thread_select -> %p pri=%d state=0x%x cont=%p\n",
+				       new_thread,
+				       new_thread ? new_thread->sched_pri : -1,
+				       new_thread ? new_thread->state : 0,
+				       new_thread ? (void *)new_thread->continuation : 0);
+			}
+		}
+#endif
 		thread_unlock(self);
 	} while (!thread_invoke(self, new_thread, reason));
 
@@ -3574,6 +3622,21 @@ thread_setrun(
 	if (SCHED(can_update_priority)(thread))
 		SCHED(update_priority)(thread);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_setrun_debug = 0;
+
+		if (dempsey_setrun_debug < 8 &&
+		    thread->sched_pri == BASEPRI_DEFAULT) {
+			dempsey_setrun_debug++;
+			printf("Dempsey: setrun thread=%p pri=%d state=0x%x bound=%p last=%p opts=0x%x\n",
+			       thread, thread->sched_pri, thread->state,
+			       thread->bound_processor, thread->last_processor,
+			       options);
+		}
+	}
+#endif
+
 	assert(thread->runq == PROCESSOR_NULL);
 
 	if (thread->bound_processor == PROCESSOR_NULL) {
@@ -4133,6 +4196,20 @@ processor_idle(
 
 		machine_track_platform_idle(TRUE);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+		{
+			extern void Dempsey_timer_debug(void);
+			static int dempsey_wfi_debug = 0;
+
+			if (dempsey_wfi_debug < 4) {
+				dempsey_wfi_debug++;
+				printf("Dempsey: wfi (thread %p state 0x%x next %p)\n",
+				       thread, thread ? thread->state : 0,
+				       processor->next_thread);
+				Dempsey_timer_debug();
+			}
+		}
+#endif
 		machine_idle();
 
 		machine_track_platform_idle(FALSE);
@@ -4242,6 +4319,12 @@ idle_thread(void)
 {
 	processor_t		processor = current_processor();
 	thread_t		new_thread;
+	static unsigned int idle_heartbeat;
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	if ((idle_heartbeat++ & 0x3ff) == 0)
+		kprintf("idle heartbeat %u\n", idle_heartbeat);
+#endif
 
 	new_thread = processor_idle(THREAD_NULL, processor);
 	if (new_thread != THREAD_NULL) {

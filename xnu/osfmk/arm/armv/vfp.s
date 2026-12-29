@@ -44,19 +44,19 @@ EnterARM(init_vfp)
     mrc     p15, 0, r0, c1, c0, 2
     mov     r1, #0xf00000
     orr     r0, r0, r1
-#ifdef BOARD_CONFIG_QSD8250_LEO
+#if defined(BOARD_CONFIG_QSD8250_LEO) || defined(BOARD_CONFIG_MSM8226_DEMPSEY)
     /* Enable implemented d16..d31; preserve AdvancedSIMD-only ASEDIS31.
      * C readback still rejects unavailable access or a non-D32 MVFR0 bank. */
     bic     r0, r0, #(1 << 30)
 #endif
     mcr     p15, 0, r0, c1, c0, 2
-#ifdef BOARD_CONFIG_QSD8250_LEO
+#if defined(BOARD_CONFIG_QSD8250_LEO) || defined(BOARD_CONFIG_MSM8226_DEMPSEY)
     /* CPACR changes must be visible before subsequent VFP instructions. */
     isb     sy
 #endif
     bx      lr
 
-#ifdef BOARD_CONFIG_QSD8250_LEO
+#if defined(BOARD_CONFIG_QSD8250_LEO) || defined(BOARD_CONFIG_MSM8226_DEMPSEY)
 /* Actual privileged feature-register reads; no simulated capability values. */
 EnterARM(ios7leo_read_fpsid)
     vmrs    r0, fpsid

@@ -176,7 +176,7 @@ return_to_user:
 #endif
     ldr     lr, [sp, #0x3C]
 
-    ldmfd   sp, {r0-lr}^
+    ldmia   sp, {r0-lr}^
     movs    pc, lr
 
 LOAD_ADDR_GEN_DEF(CurrentThread)

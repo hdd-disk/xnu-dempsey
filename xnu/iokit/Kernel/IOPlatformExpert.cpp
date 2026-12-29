@@ -34,12 +34,15 @@
 #include <IOKit/IOMessage.h>
 #include <IOKit/IONVRAM.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <string.h>
 #include <IOKit/IORangeAllocator.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOTimeStamp.h>
 #include <IOKit/IOUserClient.h>
+#include <IOKit/IOCatalogue.h>
+#include <libkern/c++/OSMetaClass.h>
 
 #include <IOKit/system.h>
 
@@ -99,9 +102,11 @@ bool IOPlatformExpert::start( IOService * provider )
     IORangeAllocator *	physicalRanges;
     OSData *		busFrequency;
     uint32_t		debugFlags;
-    
+
+    IOLog("IOPlatformExpert::start: enter\n");
     if (!super::start(provider))
       return false;
+    IOLog("IOPlatformExpert::start: after IOService::start\n");
     
     // Override the mapper present flag is requested by boot arguments.
     if (PE_parse_boot_argn("dart", &debugFlags, sizeof (debugFlags)) && (debugFlags == 0))
@@ -128,10 +133,13 @@ bool IOPlatformExpert::start( IOService * provider )
     assert(physicalRanges);
     setProperty("Platform Memory Ranges", physicalRanges);
     
+    IOLog("IOPlatformExpert::start: before setPlatform\n");
     setPlatform( this );
     gIOPlatform = this;
+    IOLog("IOPlatformExpert::start: before PMInstantiatePowerDomains\n");
     
     PMInstantiatePowerDomains();
+    IOLog("IOPlatformExpert::start: after PMInstantiatePowerDomains\n");
     
     // Parse the serial-number data and publish a user-readable string
     OSData* mydata = (OSData*) (provider->getProperty("serial-number"));
@@ -143,6 +151,7 @@ bool IOPlatformExpert::start( IOService * provider )
         }
     }
     
+    IOLog("IOPlatformExpert::start: before configure\n");
     return( configure(provider) );
 }
 
@@ -152,6 +161,7 @@ bool IOPlatformExpert::configure( IOService * provider )
     OSDictionary *	dict;
     IOService * 	nub;
 
+    IOLog("IOPlatformExpert::configure: enter\n");
     topLevel = OSDynamicCast( OSSet, getProperty("top-level"));
 
     if( topLevel) {
@@ -168,6 +178,7 @@ bool IOPlatformExpert::configure( IOService * provider )
         }
     }
 
+    IOLog("IOPlatformExpert::configure: done\n");
     return( true );
 }
 
@@ -1065,16 +1076,85 @@ OSMetaClassDefineReservedUnused(IODTPlatformExpert,  5);
 OSMetaClassDefineReservedUnused(IODTPlatformExpert,  6);
 OSMetaClassDefineReservedUnused(IODTPlatformExpert,  7);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+
+#undef super
+#define super IODTPlatformExpert
+
+extern "C" void dempsey_register_sdcc2(IOService * platform);
+extern void ios7leo_prepare_root_file(void);
+
+class DempseyPlatformExpert : public IODTPlatformExpert {
+    OSDeclareDefaultStructors(DempseyPlatformExpert);
+public:
+    bool init(OSDictionary * propTable) {
+        if (!super::init(propTable))
+            panic("IOPlatformExpert failed to initialize");
+        return true;
+    }
+
+    IOService * probe(IOService * provider, SInt32 * score) {
+        return this;
+    }
+
+    bool start(IOService * provider) {
+        IOLog("DempseyPlatformExpert::start\n");
+
+        IOLog("DempseyPlatformExpert::start: before super\n");
+        if (!super::start(provider))
+            return false;
+        IOLog("DempseyPlatformExpert::start: after super\n");
+
+        removeProperty(kIOPlatformMapperPresentKey);
+        assert(IOService::getPlatform() == this);
+
+        // Publish resources needed for boot progression
+        publishResource("IORTC");
+        publishResource("IONVRAM");
+
+        // Bring up the microSD controller directly (no platform nub): the
+        // driver maps SDCC2/GCC/TLMM itself and registers the storage stack.
+        IOLog("DempseyPlatformExpert: preparing root file mapper\n");
+        ios7leo_prepare_root_file();
+        IOLog("DempseyPlatformExpert: starting SDCC2 driver\n");
+        dempsey_register_sdcc2(this);
+        IOLog("DempseyPlatformExpert: SDCC2 driver started\n");
+
+        IOLog("DempseyPlatformExpert::start: done\n");
+
+        return true;
+    }
+
+    const char * deleteList(void) {
+        return "";
+    }
+
+    const char * excludeList(void) {
+        return ("'chosen', 'memory', 'options', 'aliases'");
+    }
+};
+
+OSDefineMetaClassAndStructors(DempseyPlatformExpert, IODTPlatformExpert);
+
+#endif
+
+#undef super
+#define super IOPlatformExpert
+
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 IOService * IODTPlatformExpert::probe( IOService * provider,
 			       		SInt32 * score )
 {
+    OSString * nameMatch;
+
     if( !super::probe( provider, score))
 	return( 0 );
 
     // check machine types
-    if( !provider->compareNames( getProperty( gIONameMatchKey ) ))
+    nameMatch = OSDynamicCast(OSString, getProperty( gIONameMatchKey ));
+    if( nameMatch &&
+        !provider->compareNames( nameMatch ))
         return( 0 );
 
     return( this);
@@ -1082,10 +1162,13 @@ IOService * IODTPlatformExpert::probe( IOService * provider,
 
 bool IODTPlatformExpert::configure( IOService * provider )
 {
+    IOLog("IODTPlatformExpert::configure: enter\n");
     if( !super::configure( provider))
 	return( false);
+    IOLog("IODTPlatformExpert::configure: after super\n");
 
     processTopLevel( provider );
+    IOLog("IODTPlatformExpert::configure: after processTopLevel\n");
 
     return( true );
 }
@@ -1132,6 +1215,7 @@ void IODTPlatformExpert::processTopLevel( IORegistryEntry * rootEntry )
     IORegistryEntry *	cpus;
     IORegistryEntry *	options;
 
+    IOLog("IODTPlatformExpert::processTopLevel: enter\n");
     // infanticide
     kids = IODTFindMatchingEntries( rootEntry, 0, deleteList() );
     if( kids) {
@@ -1157,12 +1241,15 @@ void IODTPlatformExpert::processTopLevel( IORegistryEntry * rootEntry )
     }
 
     // Publish the cpus.
+    IOLog("IODTPlatformExpert::processTopLevel: before cpus\n");
     cpus = rootEntry->childFromPath( "cpus", gIODTPlane);
     if ( cpus)
       createNubs( this, IODTFindMatchingEntries( cpus, kIODTExclusive, 0));
+    IOLog("IODTPlatformExpert::processTopLevel: after cpus\n");
 
     // publish top level, minus excludeList
     createNubs( this, IODTFindMatchingEntries( rootEntry, kIODTExclusive, excludeList()));
+    IOLog("IODTPlatformExpert::processTopLevel: done\n");
 }
 
 IOReturn IODTPlatformExpert::getNubResources( IOService * nub )
@@ -1503,15 +1590,189 @@ public:
 
 OSDefineMetaClassAndStructors(IOPanicPlatform, IOPlatformExpert);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+extern "C" unsigned int gDempseyARMPEProbeCalls;
+extern "C" int gDempseyARMPEStage;
+extern "C" int gDempseyAppleARMPECtorRan;
+extern "C" int gDempseyARMCPUctorRan;
+#endif
+
 
 bool IOPanicPlatform::start(IOService * provider) {
+    if (IOService::getPlatform())
+        return false;
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    /*
+     * The catalogue matching for this board is not yielding the platform
+     * expert (DempseyPlatformExpert never becomes a candidate), so build
+     * it here from the device tree compatible property instead of
+     * panicking.  This keeps the rest of the IOKit bring-up running.
+     */
+    {
+        OSData * _compatData = provider ? OSDynamicCast(OSData,
+            provider->getProperty("compatible")) : 0;
+        const char * _compat = _compatData ? (const char *)_compatData->getBytesNoCopy() : 0;
+
+        if (_compat && strncmp(_compat, "microsoft,dempsey", sizeof("microsoft,dempsey") - 1) == 0) {
+            DempseyPlatformExpert * _pe = new DempseyPlatformExpert;
+            if (_pe && _pe->init(0) && _pe->attach(provider) &&
+                _pe->probe(provider, 0) && _pe->start(provider)) {
+                return true;
+            }
+            if (_pe) _pe->release();
+        }
+    }
+#endif
+
     const char * platform_name = "(unknown platform name)";
+    char compat_buf[64];
+    const char *compat = "(none)";
+    const char *diag = "";
+    uint32_t dt = 0, dt_np = 0, dt_nc = 0;
+    OSData * argsData;
+    OSData * compatData;
+    extern unsigned long gVirtBase;
 
     if (provider) platform_name = provider->getName();
 
-    panic("Unable to find driver for this platform: \"%s\".\n",
-        platform_name);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    /*
+     * Diagnostic: dump what the catalogue actually offers for this platform
+     * device.  "pe" is AppleARMPE presence / passive match / class alloc,
+     * "sc" its personality probe score and "pr" how often its probe ran.
+     */
+    {
+        char dbuf[160];
+        char candnames[80];
+        candnames[0] = 0;
+        unsigned int ncand = 0, pe_present = 0, pe_match = 0, pe_alloc = 0;
+        unsigned int pe_score = 0;
+        unsigned int pe_gm = 0, pe_am = 0, pe_alloc2 = 0;
+        unsigned int r_dpe=0, r_iope=0, r_iodt=0, r_pedev=0, r_panic=0, r_io=0;
+        unsigned int ctorran = gDempseyAppleARMPECtorRan;
+        const char * pclass = "(?)";
+        SInt32 gen = 0;
+        OSOrderedSet * drivers = 0;
+
+        if (provider && provider->getMetaClass())
+            pclass = provider->getMetaClass()->getClassName();
+
+        if (gIOCatalogue)
+            drivers = gIOCatalogue->findDrivers(provider, &gen);
+
+        if (drivers) {
+            OSCollectionIterator * iter;
+
+            ncand = drivers->getCount();
+            iter = OSCollectionIterator::withCollection(drivers);
+            if (iter) {
+                OSObject * obj;
+
+                while ((obj = iter->getNextObject())) {
+                    OSDictionary * dict = OSDynamicCast(OSDictionary, obj);
+                    const OSSymbol * cls;
+
+                    if (!dict) continue;
+                    cls = OSDynamicCast(OSSymbol,
+                        dict->getObject(gIOClassKey));
+                    if (!cls) continue;
+                    if (candnames[0])
+                        strlcat(candnames, ",", sizeof(candnames));
+                    strlcat(candnames, cls->getCStringNoCopy(), sizeof(candnames));
+                    if (cls->isEqualTo("AppleARMPE")) {
+                        OSNumber * num;
+                        OSObject * inst;
+
+                        pe_present = 1;
+                        num = OSDynamicCast(OSNumber,
+                            dict->getObject(gIOProbeScoreKey));
+                        if (num) pe_score = num->unsigned32BitValue();
+                        if (provider->passiveMatch(dict, false))
+                            pe_match = 1;
+                        inst = OSMetaClass::allocClassWithName(cls);
+                        if (inst) {
+                            pe_alloc = 1;
+                            inst->release();
+                        }
+                        {
+                            const OSMetaClass * _mc = OSMetaClass::getMetaClassWithName(cls);
+                            pe_gm = _mc ? 1 : 0;
+                            if (_mc) {
+                                OSObject * _ai = _mc->alloc();
+                                if (_ai) { pe_am = 1; _ai->release(); }
+                            }
+                        }
+                        {
+                            OSObject * _ai2 = OSMetaClass::allocClassWithName("AppleARMPE");
+                            if (_ai2) { pe_alloc2 = 1; _ai2->release(); }
+                        }
+                    }
+                }
+                iter->release();
+            }
+            drivers->release();
+        }
+
+        {
+            const char * _names[6] = { "DempseyPlatformExpert", "IOPlatformExpert", "IODTPlatformExpert",
+                "IOPlatformExpertDevice", "IOPanicPlatform", "AppleARMIO" };
+            unsigned int * _flags[6] = { &r_dpe, &r_iope, &r_iodt, &r_pedev, &r_panic, &r_io };
+            unsigned int _i;
+            for (_i = 0; _i < 6; _i++) {
+                const OSSymbol * _sym = OSSymbol::withCString(_names[_i]);
+                const OSMetaClass * _mc = _sym ? OSMetaClass::getMetaClassWithName(_sym) : 0;
+                *_flags[_i] = _mc ? 1 : 0;
+                if (_sym) _sym->release();
+            }
+        }
+
+        snprintf(dbuf, sizeof(dbuf),
+            " pc=%s cand=%u pe=%u%u%u gm=%u am=%u a2=%u sc=%u pr=%u st=%d cm=%d reg=%u%u%u%u%u%u ct=%u cn=%s",
+            pclass, ncand, pe_present, pe_match, pe_alloc, pe_gm, pe_am, pe_alloc2, pe_score,
+            gDempseyARMPEProbeCalls, gDempseyARMPEStage,
+            (provider && (0 != provider->metaCast("IOPlatformExpertDevice")))
+                ? 1 : 0,
+            r_dpe, r_iope, r_iodt, r_pedev, r_panic, r_io, ctorran, candnames);
+        diag = dbuf;
+    }
+#endif
+
+    /*
+     * One-line diagnostic for the dempsey bring-up: it says which build
+     * reached this panic, where the platform device thinks the device tree
+     * is and what its root node looks like. The pointer is only read when
+     * it lies in the linear map of the kernel, so a wrong pointer cannot
+     * turn this panic into a data abort.
+     */
+    argsData = provider ? OSDynamicCast(OSData,
+        provider->getProperty("IOPlatformArgs")) : 0;
+    if (argsData && (argsData->getLength() >= sizeof(uint32_t)))
+        dt = *(const uint32_t *)argsData->getBytesNoCopy();
+
+    if (dt && (dt >= (uint32_t)gVirtBase) &&
+        (dt < (uint32_t)gVirtBase + 0x04000000U)) {
+        dt_np = ((const uint32_t *)dt)[0];
+        dt_nc = ((const uint32_t *)dt)[1];
+    }
+
+    compatData = provider ? OSDynamicCast(OSData,
+        provider->getProperty("compatible")) : 0;
+    if (compatData && compatData->getBytesNoCopy()) {
+        uint32_t len = compatData->getLength();
+
+        if (len >= sizeof(compat_buf))
+            len = sizeof(compat_buf) - 1;
+        memcpy(compat_buf, compatData->getBytesNoCopy(), len);
+        compat_buf[len] = 0;
+        compat = compat_buf;
+    }
+
+    panic("Unable to find driver for this platform: \"%s\" "
+        "[build=DTCHECK3 dt=%08x np=%u nc=%u compat=%s%s]\n",
+        platform_name, dt, dt_np, dt_nc, compat, diag);
 
     return false;
 }
+
 

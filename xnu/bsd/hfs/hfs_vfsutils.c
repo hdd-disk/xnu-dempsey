@@ -495,14 +495,29 @@ OSErr hfs_MountHFSPlusVolume(struct hfsmount *hfsmp, HFSPlusVolumeHeader *vhp,
 	hfsmp->hfs_extents_cp = VTOC(hfsmp->hfs_extents_vp);
 	hfs_unlock(hfsmp->hfs_extents_cp);
 
-	retval = MacToVFSError(BTOpenPath(VTOF(hfsmp->hfs_extents_vp),
-	                                  (KeyCompareProcPtr) CompareExtentKeysPlus));
-	if (retval)
 	{
-		if (HFS_MOUNT_DEBUG) {
-			printf("hfs_mounthfsplus: BTOpenPath returned (%d) getting extentoverflow BT\n", retval);
+		OSStatus btopen_err = BTOpenPath(VTOF(hfsmp->hfs_extents_vp),
+		                                 (KeyCompareProcPtr) CompareExtentKeysPlus);
+		retval = MacToVFSError(btopen_err);
+		if (retval)
+		{
+			if (HFS_MOUNT_DEBUG) {
+				printf("hfs_mounthfsplus: BTOpenPath returned (%d) getting extentoverflow BT\n", retval);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+				/* Raw error before MacToVFSError() folds it into EIO. */
+				printf("hfs_mounthfsplus: extents BTOpenPath raw=%d eof=%llu blocks=%u ext0=%u+%u blksize=%u physbs=%u logbs=%u\n",
+				    (int)btopen_err,
+				    (unsigned long long)VTOF(hfsmp->hfs_extents_vp)->ff_size,
+				    (unsigned)VTOF(hfsmp->hfs_extents_vp)->ff_blocks,
+				    (unsigned)VTOF(hfsmp->hfs_extents_vp)->ff_extents[0].startBlock,
+				    (unsigned)VTOF(hfsmp->hfs_extents_vp)->ff_extents[0].blockCount,
+				    (unsigned)vcb->blockSize,
+				    (unsigned)hfsmp->hfs_physical_block_size,
+				    (unsigned)hfsmp->hfs_logical_block_size);
+#endif
+			}
+			goto ErrorExit;
 		}
-		goto ErrorExit;
 	}
 	/*
 	 * Set up Catalog B-tree vnode

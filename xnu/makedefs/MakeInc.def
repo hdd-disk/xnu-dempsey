@@ -121,7 +121,8 @@ endif
 export SUPPORTED_I386_MACHINE_CONFIGS := DEFAULT
 export SUPPORTED_X86_64_MACHINE_CONFIGS := DEFAULT
 export SUPPORTED_ARM_MACHINE_CONFIGS := S5L8920X S5L8922X S5L8930X ARMPBA8 SUN4I OMAP3530 OMAP335X RASPBERRYPI \
-					OMAP3430_RX51 ARM_RVEB_V6 S5L8720X S5L8900XRB MSM8960_TOUCHPAD IMX53 QSD8250_LEO
+					OMAP3430_RX51 ARM_RVEB_V6 S5L8720X S5L8900XRB MSM8960_TOUCHPAD IMX53 QSD8250_LEO \
+					MSM8226_DEMPSEY
 export SUPPORTED_ARM64_MACHINE_CONFIGS := DEFAULT VEXPRESS 
 
 #
@@ -281,6 +282,11 @@ CXXWARNFLAGS_STD = \
 
 # Certain warnings are non-fatal (8474835, 9000888)
 CXXWARNFLAGS_STD += -Wno-error=cast-align -Wno-error=overloaded-virtual
+# The C flags carry the C dialect, the C++ files need their own.
+CXXWARNFLAGS_STD += -std=gnu++98 -fno-builtin
+# A static initialiser of a C++ global needs an absolute reference to
+# the stack guard, and the Mach-O linker has no relocation for that.
+CXXWARNFLAGS_STD += -fno-stack-protector
 
 # Can be overridden in Makefile.template or Makefile.$arch
 export CXXWARNFLAGS ?= $(CXXWARNFLAGS_STD)
@@ -321,6 +327,7 @@ ARCH_FLAGS_ARM_OMAP3430_RX51 = -arch armv7
 ARCH_FLAGS_ARM_OMAP335X	= -arch armv7
 ARCH_FLAGS_ARM_ARMPBA8	= -arch armv7
 ARCH_FLAGS_ARM_QSD8250_LEO = -arch armv7
+ARCH_FLAGS_ARM_MSM8226_DEMPSEY = -arch armv7
 ARCH_FLAGS_ARM_MSM8960_TOUCHPAD	= -arch armv7
 ARCH_FLAGS_ARM_RASPBERRYPI	= -arch armv6
 ARCH_FLAGS_ARM_ARM_RVEB_V6	= -arch armv6
@@ -352,6 +359,12 @@ export DSYMBUILDDIR = ./Contents/Resources/DWARF/
 export CFLAGS_GEN = $(DEBUG_CFLAGS) -nostdinc \
 	-freorder-blocks -fno-builtin -fno-common \
 	-fsigned-bitfields $(OTHER_CFLAGS)
+
+# The sources are C89 era. Newer compilers default to a newer dialect and
+# turn the old style declarations into errors, so ask for the dialect the
+# code is written in.
+export CFLAGS_GEN += -std=gnu99 -Wno-implicit-function-declaration \
+	-Wno-deprecated-non-prototype -Wno-int-conversion -Wno-incompatible-pointer-types
 
 ifeq ($(BUILD_STABS),1)
 export CFLAGS_GEN += -gstabs+

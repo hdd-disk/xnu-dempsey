@@ -52,7 +52,6 @@ EXPINC_SUBDIRS = \
 	lockd \
 	vm \
 	libsa \
-	kdp \
 	console \
 	pmc \
 	kperf

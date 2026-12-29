@@ -449,6 +449,27 @@ ip6_init()
 static void
 ip6_init_delayed(void)
 {
+	/*
+	 * On some ports (e.g. dempsey) lo_ifp may not have been resolved
+	 * yet when the delayed network init runs; recover it from the
+	 * global interface list instead of dereferencing a NULL pointer.
+	 */
+	if (lo_ifp == NULL) {
+		struct ifnet *ifp;
+
+		ifnet_head_lock_shared();
+		TAILQ_FOREACH(ifp, &ifnet_head, if_link) {
+			if (ifp->if_type == IFT_LOOP) {
+				lo_ifp = ifp;
+				break;
+			}
+		}
+		ifnet_head_done();
+	}
+
+	if (lo_ifp == NULL)
+		return;
+
 	(void) in6_ifattach(lo_ifp, NULL, NULL);
 
 #ifdef __APPLE__

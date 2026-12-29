@@ -15,6 +15,12 @@
 
 OSDefineMetaClassAndStructors(AppleARMPE, IODTPlatformExpert);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+extern "C" unsigned int gDempseyARMPEProbeCalls = 0;
+extern "C" int gDempseyAppleARMPECtorRan = 0;
+static int _dempsey_applearmpe_ctor_marker = (gDempseyAppleARMPECtorRan = 1, 0);
+#endif
+
 bool AppleARMPE::init(OSDictionary * propTable)
 {
     if (!super::init(propTable)) {
@@ -105,6 +111,9 @@ const char *AppleARMPE::excludeList(void)
 
 IOService *AppleARMPE::probe(IOService * provider, SInt32 * score)
 {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    gDempseyARMPEProbeCalls++;
+#endif
     return this;
 }
 

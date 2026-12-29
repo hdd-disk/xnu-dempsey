@@ -15,10 +15,10 @@
 .extern ___udivmoddi4
 
 EnterARM(__moddi3)
-  stmfd  sp!, {r4, r5, r7, lr}
+  stmdb  sp!, {r4, r5, r7, lr}
   mov  r4, r1, asr #31
   add  r7, sp, #8
-  stmfd  sp!, {r10, r11}
+  stmdb  sp!, {r10, r11}
   mov  r10, r3, asr #31
   sub  sp, sp, #16
   mov  r5, r4
@@ -40,5 +40,5 @@ EnterARM(__moddi3)
   subs  r0, r0, r4
   sbc  r1, r1, r5
   sub  sp, r7, #16
-  ldmfd  sp!, {r10, r11}
-  ldmfd  sp!, {r4, r5, r7, pc}
+  ldmia  sp!, {r10, r11}
+  ldmia  sp!, {r4, r5, r7, pc}

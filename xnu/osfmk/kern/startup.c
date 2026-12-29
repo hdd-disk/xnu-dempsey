@@ -173,7 +173,7 @@ kernel_bootstrap(void)
 
 	printf("%s\n", version); /* log kernel version */
 
-#define kernel_bootstrap_kprintf(x...) /* kprintf("kernel_bootstrap: " x) */
+#define kernel_bootstrap_kprintf(x...) kprintf("kernel_bootstrap: " x)
 
 	if (PE_parse_boot_argn("-l", namep, sizeof (namep))) /* leaks logging */
 		turn_on_log_leaks = 1;
@@ -270,7 +270,7 @@ kernel_bootstrap_thread(void)
 {
 	processor_t		processor = current_processor();
 
-#define kernel_bootstrap_thread_kprintf(x...) /* kprintf("kernel_bootstrap_thread: " x) */
+#define kernel_bootstrap_thread_kprintf(x...) kprintf("kernel_bootstrap_thread: " x)
 	kernel_bootstrap_thread_kprintf("calling idle_thread_create\n");
 	/*
 	 * Create the idle processor thread.
@@ -354,8 +354,23 @@ kernel_bootstrap_thread(void)
 #ifdef	IOKIT
 	PE_init_iokit();
 #endif
-	
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: PE_init_iokit returned\n");
+#endif
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: calling spllo\n");
+#endif
 	(void) spllo();		/* Allow interruptions */
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: spllo done\n");
+#endif
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: calling start_kern_tracing\n");
+#endif
 
 #if (defined(__i386__) || defined(__x86_64__)) && NCOPY_WINDOWS > 0
 	/*
@@ -376,10 +391,19 @@ kernel_bootstrap_thread(void)
 		log_leaks = 1;
 #endif
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: start_kern_tracing done\n");
+#endif
+
 	/*
 	 *	Initialize the shared region module.
 	 */
 	vm_shared_region_init();
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: vm_shared_region_init done\n");
+#endif
+
 	vm_commpage_init();
 	vm_commpage_text_init();
 
@@ -403,17 +427,48 @@ kernel_bootstrap_thread(void)
 	bsd_init();
 #endif
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: bsd_init returned\n");
+#endif
+
         /*
          * Get rid of segments used to bootstrap kext loading. This removes
          * the KLD, PRELINK symtab, LINKEDIT, and symtab segments/load commands.
          */
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	/*
+	 * The dempsey loader loads neither __KLD nor the prelinked symtab,
+	 * and it leaves __LINKEDIT where the identity mapping already covers
+	 * it.  Jettisoning __LINKEDIT would free that range, re-enter it as
+	 * a lazily populated kernel-map region and copy the data back; the
+	 * write-back then takes a page fault, and until the real exception
+	 * vectors replace the early debug ones that fault is fatal.  There
+	 * is nothing to reclaim here, so keep the linear mapping.
+	 */
+#else
 	OSKextRemoveKextBootstrap();
+#endif
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: calling serial_keyboard_init\n");
+#endif
 	serial_keyboard_init();		/* Start serial keyboard if wanted */
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: serial_keyboard_init returned\n");
+	printf("Dempsey: calling vm_page_init_local_q\n");
+#endif
 
 	vm_page_init_local_q();
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: vm_page_init_local_q returned\n");
+	printf("Dempsey: calling thread_bind\n");
+#endif
 
 	thread_bind(PROCESSOR_NULL);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: thread_bind returned\n");
+	printf("Dempsey: calling vm_pageout\n");
+#endif
 
 	/*
 	 *	Become the pageout daemon.

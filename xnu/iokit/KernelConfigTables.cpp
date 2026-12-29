@@ -41,9 +41,10 @@ const char * gIOKernelConfigTables =
 "     'IOProbeScore'    = 0:32;"
 "   },"
 #ifdef __arm__
+#if !defined(BOARD_CONFIG_MSM8226_DEMPSEY)
 "   {"
 "     'IOClass'         = AppleARMPE;"
-#ifdef BOARD_CONFIG_QSD8250_LEO
+#if defined(BOARD_CONFIG_QSD8250_LEO)
 "     'IONameMatch'     = 'qsd8250,htcleo';"
 #else
 "     'IONameMatch'     = 'AppleARM';"
@@ -51,6 +52,16 @@ const char * gIOKernelConfigTables =
 "     'IOProviderClass' = IOPlatformExpertDevice;"
 "     'IOProbeScore'    = 1:32;"
 "   },"
+#endif
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+"   {"
+"     'IOClass'         = DempseyPlatformExpert;"
+"     'IONameMatch'     = 'microsoft,dempsey';"
+"     'IOProviderClass' = IOPlatformExpertDevice;"
+"     'IOProbeScore'    = 1:32;"
+"   },"
+#endif
 "   {"
 "     'IOClass'         = AppleARMIO;"
 "     'IONameMatch'     = arm-io;"

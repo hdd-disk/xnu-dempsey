@@ -12,6 +12,13 @@
 #define super IOService
 OSDefineMetaClassAndStructors(AppleARMIO, ARMIO);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+extern "C" OSObject *dempsey_alloc_AppleARMIO(void)
+{
+    return new AppleARMIO;
+}
+#endif
+
 #define S5L_LOG \
     IOLog("[%s] ", __PRETTY_FUNCTION__), IOLog
 

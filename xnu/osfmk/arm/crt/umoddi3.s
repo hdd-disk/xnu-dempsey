@@ -15,7 +15,7 @@
 .extern ___udivmoddi4
 
 EnterARM(__umoddi3)
-  stmfd  sp!, {r7, lr}
+  stmdb  sp!, {r7, lr}
   add  r7, sp, #0
   sub  sp, sp, #16
   add  ip, sp, #8
@@ -23,4 +23,4 @@ EnterARM(__umoddi3)
   bl  ___udivmoddi4
   ldrd  r0, r1, [sp, #8]
   sub  sp, r7, #0
-  ldmfd  sp!, {r7, pc}
+  ldmia  sp!, {r7, pc}

@@ -1,0 +1,24 @@
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	chosen {
+		bootargs = "debug=0x14e serial=3 -v cpus=1 rd=sd0";
+		linux,initrd-start = <0x02200000>;
+		linux,initrd-end = <0x03200000>;
+		debug-enabled = <1>;
+	};
+
+	memory@0 {
+		reg = <0x0 0x3200000>;
+	};
+
+	cpus {
+		cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+		};
+	};
+};

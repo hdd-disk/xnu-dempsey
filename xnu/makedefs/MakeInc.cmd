@@ -203,8 +203,11 @@ ifeq ($(UNAME_S),Darwin)
 
 else ifeq ($(UNAME_S),Linux)
 
-	# Locate our xcrun tool
-	export XCRUN := /usr/bin/xcrun
+	# Locate our xcrun tool. A toolchain that provides its own xcrun can
+	# point at it with XCRUN in the environment.
+	ifeq ($(XCRUN),)
+		export XCRUN := /usr/bin/xcrun
+	endif
 
 	# If applicable, use the default sdk path given by xcrun. We don't want to use any local tools
 	# when building things that aren't meant to be used or ran on the host.
@@ -287,6 +290,14 @@ else ifeq ($(UNAME_S),Linux)
 	endif
 
 	##
+	# The Mach Interface Generator compiles the interface descriptions
+	# with the target compiler, so it needs the same one as the kernel.
+	##
+	ifeq ($(MIGCC),)
+		export MIGCC := $(CC)
+	endif
+
+	##
 	# Other special tools
 	##
 	SEG_HACK := $(shell $(XCRUN) -sdk $(SDKROOT) -find setsegname)
@@ -299,7 +310,9 @@ else ifeq ($(UNAME_S),Linux)
 	# Commands to generate host binaries.
 	###
 	ifeq ($(HOST_CC),)
-		export HOST_CC := $(shell $(XCRUN) -sdk $(HOST_SDKROOT) -find clang)
+		# The host tools are ordinary programs, not Mach-O objects, so
+		# they are built with the host compiler and the host linker.
+		export HOST_CC := $(shell $(XCRUN) -sdk $(HOST_SDKROOT) -find cc)
 	endif
 	ifeq ($(HOST_FLEX),)
 		export HOST_FLEX := $(shell $(XCRUN) -sdk $(HOST_SDKROOT) -find flex)

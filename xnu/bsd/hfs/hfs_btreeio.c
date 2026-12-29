@@ -122,6 +122,12 @@ OSStatus GetBTreeBlock(FileReference vp, u_int32_t blockNum, GetBlockOptions opt
     } else {
         retval = buf_meta_bread(vp, (daddr64_t)blockNum, block->blockSize, NOCRED, &bp);
     }
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    if (retval != E_NONE || bp == NULL)
+        printf("GetBTreeBlock: fileid=%u node=%u size=%u opts=%u read err=%d bp=%p\n",
+               (unsigned)VTOC(vp)->c_fileid, (unsigned)blockNum,
+               (unsigned)block->blockSize, (unsigned)options, (int)retval, bp);
+#endif
     if (bp == NULL)
         retval = -1;	//XXX need better error
 
@@ -171,8 +177,14 @@ OSStatus GetBTreeBlock(FileReference vp, u_int32_t blockNum, GetBlockOptions opt
     		 * the error again.  If we didn't do this, the next attempt to get
     		 * the node might use the partially swapped node as-is.
     		 */
-            if (retval)
+            if (retval) {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+                printf("GetBTreeBlock: fileid=%u node=%u size=%u hfs_swap_BTNode err=%d\n",
+                       (unsigned)VTOC(vp)->c_fileid, (unsigned)blockNum,
+                       (unsigned)block->blockSize, (int)retval);
+#endif
 				buf_markinvalid(bp);
+            }
         }
     }
     

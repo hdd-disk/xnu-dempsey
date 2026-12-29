@@ -753,6 +753,9 @@ in6_ifattach(
 	int error;
 	void *buf;
 
+	if (ifp == NULL)
+		return (EINVAL);
+
 	lck_rw_lock_exclusive(&in6_ifs_rwlock);
 	/*
 	 * We have some arrays that should be indexed by if_index.

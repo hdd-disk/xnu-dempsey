@@ -112,6 +112,36 @@ static struct StalledData {
 } * sStalled;
 IOLock * sStalledClassesLock = NULL;
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+/* Dempsey bring-up diagnostics: the root mount fails because class lookups
+ * appear to return nothing.  These counters let the root-wait panic report
+ * exactly how far the meta class bootstrap got. */
+extern "C" unsigned int g_dempsey_mc_seen;
+extern "C" unsigned int g_dempsey_mc_added;
+extern "C" unsigned int g_dempsey_mc_nostalled;
+extern "C" unsigned int g_dempsey_mc_pre;
+extern "C" unsigned int g_dempsey_mc_post;
+extern "C" unsigned int g_dempsey_mc_stalled_count;
+extern "C" unsigned int g_dempsey_mc_stalled_result;
+extern "C" unsigned int g_dempsey_mc_dict_count;
+extern "C" unsigned int g_dempsey_mc_result;
+extern "C" unsigned int g_dempsey_mc_kext;
+extern "C" unsigned int g_dempsey_mc_lookup_calls;
+extern "C" unsigned int g_dempsey_mc_lookup_hits;
+unsigned int g_dempsey_mc_seen = 0;
+unsigned int g_dempsey_mc_added = 0;
+unsigned int g_dempsey_mc_nostalled = 0;
+unsigned int g_dempsey_mc_pre = 0;
+unsigned int g_dempsey_mc_post = 0;
+unsigned int g_dempsey_mc_stalled_count = 0xdeadbeef;
+unsigned int g_dempsey_mc_stalled_result = 0xdeadbeef;
+unsigned int g_dempsey_mc_dict_count = 0xdeadbeef;
+unsigned int g_dempsey_mc_result = 0xdeadbeef;
+unsigned int g_dempsey_mc_kext = 0xdeadbeef;
+unsigned int g_dempsey_mc_lookup_calls = 0;
+unsigned int g_dempsey_mc_lookup_hits = 0;
+#endif
+
 
 struct ExpansionData {
     OSOrderedSet * instances;
@@ -392,6 +422,10 @@ OSMetaClass::OSMetaClass(
     classSize = inClassSize;
     superClassLink = inSuperClass;
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    g_dempsey_mc_seen++;
+#endif
+
     reserved = IONew(ExpansionData, 1);
     bzero(reserved, sizeof(ExpansionData));
 
@@ -403,6 +437,9 @@ OSMetaClass::OSMetaClass(
 
     // sStalledClassesLock taken in preModLoad
     if (!sStalled) {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        g_dempsey_mc_nostalled++;
+#endif
        /* There's no way we can look up the kext here, unfortunately.
         */
         OSKextLog(/* kext */ NULL, kOSMetaClassLogSpec,
@@ -431,6 +468,9 @@ OSMetaClass::OSMetaClass(
         }
 
         sStalled->classes[sStalled->count++] = this;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        g_dempsey_mc_added++;
+#endif
     }
 }
 
@@ -532,6 +572,9 @@ OSMetaClass::getClassSize() const
 void *
 OSMetaClass::preModLoad(const char * kextIdentifier)
 {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    g_dempsey_mc_pre++;
+#endif
     IOLockLock(sStalledClassesLock);
 
     assert (sStalled == NULL);
@@ -575,6 +618,14 @@ OSMetaClass::postModLoad(void * loadHandle)
     OSReturn         result     = kOSReturnSuccess;
     OSSymbol       * myKextName = 0;  // must release
     OSKext         * myKext     = 0;  // must release
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    g_dempsey_mc_post++;
+    if (sStalled) {
+        g_dempsey_mc_stalled_count  = sStalled->count;
+        g_dempsey_mc_stalled_result = sStalled->result;
+    }
+#endif
 
     if (!sStalled || loadHandle != sStalled) {
         result = kOSMetaClassInternal;
@@ -697,6 +748,12 @@ OSMetaClass::postModLoad(void * loadHandle)
     }
     
 finish:
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    g_dempsey_mc_result = result;
+    g_dempsey_mc_kext   = myKext ? 1 : 0;
+    if (sAllClassesDict)
+        g_dempsey_mc_dict_count = sAllClassesDict->getCount();
+#endif
    /* Don't call logError() for success or the conditions logged above
     * or by called function.
     */
@@ -932,6 +989,10 @@ OSMetaClass::getMetaClassWithName(const OSSymbol * name)
 {
     OSMetaClass * retMeta = 0;
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    g_dempsey_mc_lookup_calls++;
+#endif
+
     if (!name) {
         return 0;
     }
@@ -941,6 +1002,11 @@ OSMetaClass::getMetaClassWithName(const OSSymbol * name)
         retMeta = (OSMetaClass *) sAllClassesDict->getObject(name);
     }
     IOLockUnlock(sAllClassesLock);
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+    if (retMeta)
+        g_dempsey_mc_lookup_hits++;
+#endif
 
     return retMeta;
 }

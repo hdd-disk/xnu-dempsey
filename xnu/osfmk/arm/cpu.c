@@ -88,6 +88,10 @@
 #include <arm/arch.h>
 #include "proc_reg.h"
 
+extern void PE_early_puts(char *);
+extern void Dempsey_early_putc(char);
+extern void Dempsey_early_hex(const char *, unsigned int);
+
 /*
  * Initial stack for first CPU.
  */
@@ -479,9 +483,12 @@ void get_cachetype_cp15()
     u_int multiplier;
     u_char type;
 
+    PE_early_puts("ct: enter\n");
     __asm __volatile("mrc p15, 0, %0, c0, c0, 1":"=r"(ctype));
+    Dempsey_early_hex("ct: ctype = ", ctype);
 
     cpuid = armreg_midr_read();
+    Dempsey_early_hex("ct: cpuid = ", cpuid);
     arm_processor_id.processor_midr = cpuid;
 
     /*
@@ -491,11 +498,15 @@ void get_cachetype_cp15()
      * reserved ID register is encountered, the System Control
      * processor returns the value of the main ID register.
      */
-    if (ctype == cpuid)
+    if (ctype == cpuid) {
+        PE_early_puts("ct: ctype == cpuid\n");
         goto out;
+    }
 
     if (CPU_CT_FORMAT(ctype) == CPU_CT_ARMV7) {
+        PE_early_puts("ct: armv7 path\n");
         __asm __volatile("mrc p15, 1, %0, c0, c0, 1":"=r"(clevel));
+        Dempsey_early_hex("ct: clidr = ", clevel);
         arm_cache_level = clevel;
         arm_cache_loc = CPU_CLIDR_LOC(arm_cache_level);
         i = 0;
@@ -524,12 +535,14 @@ void get_cachetype_cp15()
             i++;
             clevel >>= 3;
         }
+        PE_early_puts("ct: armv7 loop done\n");
 #ifdef BOARD_CONFIG_QSD8250_LEO
         sel = 0;
         __asm __volatile("mcr p15, 2, %0, c0, c0, 0"::"r"(sel));
         __asm __volatile("isb sy" ::: "memory");
 #endif
     } else {
+        PE_early_puts("ct: v5 path\n");
         if ((ctype & CPU_CT_S) == 0)
             arm_pcache_unified = 1;
 
@@ -575,6 +588,7 @@ void get_cachetype_cp15()
             CPU_CT_xSIZE_ASSOC(dsize) - CPU_CT_xSIZE_LEN(dsize);
 
  out:
+        PE_early_puts("ct: out\n");
         arm_dcache_align_mask = arm_dcache_align - 1;
     }
 }
@@ -670,29 +684,40 @@ void identify_arm_cpu(void)
     u_int8_t type, linesize;
     int i;
 
+    PE_early_puts("ic: enter\n");
     cpuid = armreg_midr_read();
+    Dempsey_early_hex("ic: cpuid = ", cpuid);
     ctrl = armreg_sctrl_read();
+    Dempsey_early_hex("ic: ctrl  = ", ctrl);
+    {
+        extern void (*PE_kputc)(char);
+        Dempsey_early_hex("ic: kputc = ", (unsigned int)(unsigned long)PE_kputc);
+    }
 
     if (cpuid == 0) {
         kprintf("Processor failed probe - no CPU ID\n");
         return;
     }
 
+    PE_early_puts("ic: scanning cpuids\n");
     for (i = 0; cpuids[i].cpuid != 0; i++)
         if (cpuids[i].cpuid == (cpuid & CPU_ID_CPU_MASK)) {
             cpu_class = cpuids[i].cpu_class;
             arm_processor_id.processor_class = cpuids[i].cpu_name;
+            PE_early_puts("ic: match, kprintf CPU\n");
             kprintf("CPU: %s %s (%s core)\n",
                    cpuids[i].cpu_name,
                    cpuids[i].cpu_steppings[cpuid &
                                            CPU_ID_REVISION_MASK],
                    cpu_classes[cpu_class].class_name);
+            PE_early_puts("ic: CPU line printed\n");
             break;
         }
     if (cpuids[i].cpuid == 0) {
         kprintf("unknown CPU (ID = 0x%x)\n", cpuid);
         arm_processor_id.processor_class = "Unknown";
     }
+    PE_early_puts("ic: before space\n");
 
     kprintf(" ");
 
@@ -751,11 +776,30 @@ void identify_arm_cpu(void)
     kprintf("\n");
 
     if (arm_cache_level) {
-        kprintf("LoUU:%d LoC:%d LoUIS:%d \n", CPU_CLIDR_LOUU(arm_cache_level) + 1,
-               arm_cache_loc, CPU_CLIDR_LOUIS(arm_cache_level) + 1);
+        PE_early_puts("cl: enter\n");
+        Dempsey_early_hex("cl: clidr=", arm_cache_level);
+        PE_early_puts("cl: louu\n");
+        PE_early_puts("LoUU:");
+        Dempsey_early_putc('0' + CPU_CLIDR_LOUU(arm_cache_level) + 1);
+        PE_early_puts("\n");
+        PE_early_puts("cl: louu done\n");
+        PE_early_puts("cl: loc\n");
+        PE_early_puts("LoC:");
+        Dempsey_early_putc('0' + arm_cache_loc);
+        PE_early_puts("\n");
+        PE_early_puts("cl: loc done\n");
+        PE_early_puts("cl: louis\n");
+        PE_early_puts("LoUIS:");
+        Dempsey_early_putc('0' + CPU_CLIDR_LOUIS(arm_cache_level) + 1);
+        PE_early_puts("\n");
+        PE_early_puts("cl: louis done\n");
         i = 0;
         while (((type = CPU_CLIDR_CTYPE(arm_cache_level, i)) != 0) && i < 7) {
-            kprintf("Cache level %d: \n", i + 1);
+            PE_early_puts("cl: level\n");
+            PE_early_puts("Cache level ");
+            Dempsey_early_putc('0' + i + 1);
+            PE_early_puts(":\n");
+            PE_early_puts("cl: level done\n");
             if (type == CACHE_DCACHE || type == CACHE_UNI_CACHE ||
                 type == CACHE_SEP_CACHE) {
                 reg = arm_cache_type[2 * i];

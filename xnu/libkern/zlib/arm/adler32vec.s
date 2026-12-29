@@ -218,7 +218,7 @@ coeffs:
 #if defined _ARM_ARCH_7 
 
 	adr			t, vec_table				// address to vec_table[]
-	stmfd		sp!, {r4, r5, lr}
+	stmdb		sp!, {r4, r5, lr}
 
 	vld1.32		{q0-q1},[t,:128]!			// loading up coefficients for adler/sum2 computation
 	vld1.32		{q15},[t,:128]!				// for sum2 computation
@@ -390,7 +390,7 @@ len_is_zero:
 
 	vmov        sum2, adler, adlersum2		// restore adler/sum2 from (s12=sum2, s13=adler)
 	add			r0, adler, sum2, lsl #16	// to return adler | (sum2 << 16);
-	ldmfd       sp!, {r4, r5, pc}			// restore registers and return 
+	ldmia       sp!, {r4, r5, pc}			// restore registers and return 
 
 
 	// constants to be loaded into q registers

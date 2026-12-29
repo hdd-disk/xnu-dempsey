@@ -84,7 +84,7 @@ LC2:
 	.globl _inflate_fast
 _inflate_fast:
 
-	stmfd	sp!, {r4-r6,r8-r11,lr}
+	stmdb	sp!, {r4-r6,r8-r11,lr}
 	sub		sp, sp, #local_size
 
 #if defined(_ARM_ARCH_5)
@@ -255,7 +255,7 @@ update_state_and_return:
 	str		hold, state_hold			// state->hold = hold;
 
 	add		sp, #local_size				// pop out stack memory
-	ldmfd	sp!,{r4-r6,r8-r11,pc}				// restore registers and return
+	ldmia	sp!,{r4-r6,r8-r11,pc}				// restore registers and return
 
 length_base:							// r2=op, r1=lmask
 	ands	r2, r2, #15					// op&=15;

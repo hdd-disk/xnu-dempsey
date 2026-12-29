@@ -2673,17 +2673,47 @@ vm_pageout_continue(void)
 	vm_pageout_scan_event_counter++;
 
 	vm_pageout_scan();
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_scan_reported = 0;
+
+		if (!dempsey_scan_reported) {
+			dempsey_scan_reported = 1;
+			printf("Dempsey: vm_pageout_scan returned\n");
+		}
+	}
+#endif
 	/*
 	 * we hold both the vm_page_queue_free_lock
 	 * and the vm_page_queues_lock at this point
 	 */
 	assert(vm_page_free_wanted == 0);
 	assert(vm_page_free_wanted_privileged == 0);
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_pageout_block_reported = 0;
+
+		if (!dempsey_pageout_block_reported) {
+			dempsey_pageout_block_reported = 1;
+			printf("Dempsey: pageout assert_wait\n");
+		}
+	}
+#endif
 	assert_wait((event_t) &vm_page_free_wanted, THREAD_UNINT);
 
 	lck_mtx_unlock(&vm_page_queue_free_lock);
 	vm_page_unlock_queues();
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_pageout_block2_reported = 0;
+
+		if (!dempsey_pageout_block2_reported) {
+			dempsey_pageout_block2_reported = 1;
+			printf("Dempsey: pageout thread_block\n");
+		}
+	}
+#endif
 	counter(c_vm_pageout_block++);
 	thread_block((thread_continue_t)vm_pageout_continue);
 	/*NOTREACHED*/
@@ -3026,8 +3056,10 @@ uint32_t vm_pageout_considered_page_last = 0;
  * called once per-second via "compute_averages"
  */
 void
-compute_pageout_gc_throttle()
+compute_pageout_gc_throttle(
+		void		*arg)
 {
+	(void)arg;
 	if (vm_pageout_considered_page != vm_pageout_considered_page_last) {
 
 		vm_pageout_considered_page_last = vm_pageout_considered_page;
@@ -3081,6 +3113,10 @@ vm_pageout(void)
 	thread_t	thread;
 	kern_return_t	result;
 	spl_t		s;
+
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: vm_pageout entered\n");
+#endif
 
 	/*
 	 * Set thread privileges.
@@ -3198,8 +3234,15 @@ vm_pageout(void)
 
 	thread_deallocate(thread);
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: vm_pageout helper threads created\n");
+#endif
+
 	vm_object_reaper_init();
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	printf("Dempsey: calling vm_pageout_continue\n");
+#endif
 
 	vm_pageout_continue();
 

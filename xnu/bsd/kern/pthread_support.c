@@ -128,7 +128,7 @@ static int __test_prints__;
 
 static inline void __FAILEDUSERTEST__(const char *str)
 {
-	proc_t p;
+	proc_t p = PROC_NULL;
 
 	if (__test_panics__ != 0)
 		panic(str);
@@ -136,11 +136,23 @@ static inline void __FAILEDUSERTEST__(const char *str)
 	if (__test_aborts__ != 0 || __test_prints__ != 0)
 		p = current_proc();
 
-	if (__test_prints__ != 0)
-		printf("PSYNCH: pid[%d]: %s\n", p->p_pid, str);
+	/*
+	 * Guard against invalid proc pointer (e.g., early boot before kernproc
+	 * is initialized, or interrupt context where current_proc() returns bogus).
+	 * Check for PROC_NULL and also reject small/invalid pointer values that
+	 * would cause data aborts when dereferenced (e.g., 0x4 from DFAR).
+	 * Valid kernel pointers on ARM are typically >= 0x80000000.
+	 */
+#define __PROC_PTR_VALID(p) ((p) != PROC_NULL && (uintptr_t)(p) >= 0x1000)
 
-	if (__test_aborts__ != 0)
+	if (__test_prints__ != 0 && __PROC_PTR_VALID(p)) {
+		printf("PSYNCH: pid[%d]: %s\n", p->p_pid, str);
+	}
+
+	if (__test_aborts__ != 0 && __PROC_PTR_VALID(p))
 		psignal(p, SIGABRT);
+
+#undef __PROC_PTR_VALID
 }
 
 #if _PSYNCH_TRACE_

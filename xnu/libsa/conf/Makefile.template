@@ -75,7 +75,7 @@ ${OBJS}: ${OBJSDEPS}
 LDOBJS = $(OBJS)
 
 $(COMPONENT).filelist: $(LDOBJS)
-	$(_v)if [ $(BUILD_MACHO_OBJ) -eq 1 ]; then \
+	$(_v)if [ $(BUILD_MACHO_OBJ) -eq 1 -a -n "$(SEG_HACK)" ]; then \
 	for kld_file in ${LDOBJS}; do      \
 		$(SEG_HACK) __KLD $${kld_file} -o $${kld_file}__; \
 		mv $${kld_file}__ $${kld_file} ; \

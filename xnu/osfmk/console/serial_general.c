@@ -63,12 +63,18 @@ serial_keyboard_init(void)
 	if (result != KERN_SUCCESS)
 		panic("serial_keyboard_init");
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	kprintf("Dempsey: serial keyboard thread created\n");
+#endif
 	thread_deallocate(thread);
 }
 
 void
 serial_keyboard_start(void)
 {
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	kprintf("Dempsey: serial_keyboard_start entered\n");
+#endif
 	/* Go see if there are any characters pending now */
 	serial_keyboard_poll();
 	panic("serial_keyboard_start: we can't get back here\n");
@@ -87,6 +93,16 @@ serial_keyboard_poll(void)
 		cons_cinput((char)chr);			/* Buffer up the character */
 	}
 
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+	{
+		static int dempsey_poll_reported = 0;
+
+		if (!dempsey_poll_reported) {
+			dempsey_poll_reported = 1;
+			kprintf("Dempsey: serial poll idle, blocking\n");
+		}
+	}
+#endif
 	clock_interval_to_deadline(16, 1000000, &next);	/* Get time of pop */
 
 	assert_wait_deadline((event_t)serial_keyboard_poll, THREAD_UNINT, next);	/* Show we are "waiting" */

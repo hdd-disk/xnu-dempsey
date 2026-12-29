@@ -16,9 +16,9 @@
 .extern ___udivsi3
 
 EnterARM(__udivmoddi4)
-  stmfd  sp!, {r4, r5, r6, r7, lr}
+  stmdb  sp!, {r4, r5, r6, r7, lr}
   add  r7, sp, #12
-  stmfd  sp!, {r10, r11}
+  stmdb  sp!, {r10, r11}
   sub  sp, sp, #20
   stmia  sp, {r2-r3}
   ldr  r6, [sp, #48]
@@ -237,5 +237,5 @@ l10:
   mov  r0, r10
   mov  r1, r11
   sub  sp, r7, #20
-  ldmfd  sp!, {r10, r11}
-  ldmfd  sp!, {r4, r5, r6, r7, pc}
+  ldmia  sp!, {r10, r11}
+  ldmia  sp!, {r4, r5, r6, r7, pc}

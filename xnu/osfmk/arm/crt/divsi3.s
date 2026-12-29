@@ -17,7 +17,7 @@
 EnterARM(__divsi3)
   eor  r3, r0, r0, asr #31
   eor  r2, r1, r1, asr #31
-  stmfd  sp!, {r4, r5, r7, lr}
+  stmdb  sp!, {r4, r5, r7, lr}
   mov  r5, r0, asr #31
   add  r7, sp, #8
   mov  r4, r1, asr #31
@@ -27,5 +27,5 @@ EnterARM(__divsi3)
   eor  r1, r5, r4
   eor  r0, r0, r1
   rsb  r0, r1, r0
-  ldmfd  sp!, {r4, r5, r7, pc}
+  ldmia  sp!, {r4, r5, r7, pc}
 

@@ -136,7 +136,7 @@ EnterARM(fleh_swi)
     cpsie   i
 #if defined(BOARD_CONFIG_QSD8250_LEO)
     /* OFF or unrelated USS uses only an eight-byte scratch save. */
-    stmfd   sp!, {r0,r1}
+    stmdb   sp!, {r0,r1}
     LOAD_ADDR(r0, ios7leo_frontier_phase)
     ldr     r0, [r0]
     cmp     r0, #2
@@ -149,14 +149,14 @@ EnterARM(fleh_swi)
     ldr     r1, [r8, #48]
     cmp     r1, #0
     bge     leo_frontier_entry_skip
-    ldmfd   sp!, {r0,r1}
-    stmfd   sp!, {r0-r12,lr}
+    ldmia   sp!, {r0,r1}
+    stmdb   sp!, {r0-r12,lr}
     mov     r0, r8
     blx     _ios7leo_frontier_mach_entry
-    ldmfd   sp!, {r0-r12,lr}
+    ldmia   sp!, {r0-r12,lr}
     b       leo_frontier_entry_done
 leo_frontier_entry_skip:
-    ldmfd   sp!, {r0,r1}
+    ldmia   sp!, {r0,r1}
 leo_frontier_entry_done:
 #endif
 #if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO
@@ -201,7 +201,7 @@ swi_exit:
     blx     _mach_syscall_trace
 #if defined(BOARD_CONFIG_QSD8250_LEO)
     /* OFF or unrelated USS uses only an eight-byte scratch save. */
-    stmfd   sp!, {r0,r1}
+    stmdb   sp!, {r0,r1}
     LOAD_ADDR(r0, ios7leo_frontier_phase)
     ldr     r0, [r0]
     cmp     r0, #2
@@ -214,14 +214,14 @@ swi_exit:
     ldr     r1, [r8, #48]
     cmp     r1, #0
     bge     leo_frontier_return_skip
-    ldmfd   sp!, {r0,r1}
-    stmfd   sp!, {r0-r12,lr}
+    ldmia   sp!, {r0,r1}
+    stmdb   sp!, {r0-r12,lr}
     mov     r0, r8
     blx     _ios7leo_frontier_mach_return
-    ldmfd   sp!, {r0-r12,lr}
+    ldmia   sp!, {r0-r12,lr}
     b       leo_frontier_return_done
 leo_frontier_return_skip:
-    ldmfd   sp!, {r0,r1}
+    ldmia   sp!, {r0,r1}
 leo_frontier_return_done:
 #endif
     bl      _thread_exception_return
@@ -559,7 +559,7 @@ irq_restore_kernel:
 
 irq_preempt:
     /* Prreempt thread */
-    ldmfd   sp, {r0-r12}
+    ldmia   sp, {r0-r12}
     mrs     lr, spsr
 
     /* Switch modes */
@@ -634,7 +634,7 @@ restart_kernel_execution:
 
     /* The following routine should also be shared with data abort. */
 restore_kernel_context:
-    ldmfd   sp, {r0-r12}
+    ldmia   sp, {r0-r12}
     add     sp, sp, #0x3C
     rfefd   sp!
     b       .
