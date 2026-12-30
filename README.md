@@ -11,3 +11,5 @@ The dempsey target builds on a Linux host. `xnu/tools/linux-toolchain/` assemble
 This repository contains source only. Apple userland, root filesystems, caches, firmware, boot images, SDKs, toolchain binaries, runtime logs, and card identities are excluded.
 
 Existing per-file licenses apply. See `xnu/APPLE_LICENSE`, `xnu/LICENSE`, and `LICENSE-NOTICE.md`. No additional blanket license is assigned to files without a license notice.
+
+The kernel boots via lk2nd. To install lk2nd, follow the instructions on the https://wiki.nura.eco/wiki/Microsoft_Lumia_640_(microsoft-dempsey).
