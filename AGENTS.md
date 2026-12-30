@@ -23,9 +23,9 @@ When implementing drivers, memory maps, or hardware initialization, actively sea
 - **Licensing & Adaptation:** Do not blindly copy-paste GPL code into XNU; use online drivers strictly as hardware documentation to write clean, XNU-idiomatic implementations.
 
 ## Build & Deploy Pipeline
-To compile the kernel and boot it on the connected device, run:
+To compile the kernel, run:
 ```bash
-rm -rfv /home/hdd-disk/xnu-build/artifacts/boot.img && ./build82.sh && fastboot boot ~/xnu-build/artifacts/boot.img
+./build.sh
 ```
 - Always ensure old `boot.img` artifacts are removed before building to avoid flashing stale images.
 - Verify that the build succeeds cleanly before invoking `fastboot`.
