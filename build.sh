@@ -87,8 +87,26 @@ if [ $rc -ne 0 ]; then
 fi
 
 cd "$ROOT/tools/xnu-loader" || exit 1
-# Use the prebuilt freestanding loader payload and shim: this environment has
-# no arm-none-eabi-gcc to rebuild them from source.
+# Build the freestanding loader pieces here with the clang of the
+# toolchain: this environment has no arm-none-eabi-gcc, and the images are
+# not kept in the repository, so packaging a prebuilt payload would put a
+# stale loader into the boot image.
+TC=~/xnu-toolchain2/root/usr/lib/llvm-19/bin
+LCFLAGS="-marm -march=armv7-a -O2 -Wall -Wextra -Wno-unused-parameter \
+	-ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie \
+	-mno-unaligned-access -ffunction-sections -fdata-sections -Ifreestanding"
+LLDFLAGS="-nostdlib -fuse-ld=lld -Wl,--build-id=none -Wl,-z,noexecstack"
+$TC/clang --target=armv7-none-eabi $LCFLAGS $LLDFLAGS -T shim/shim.lds \
+    -o shim/shim.elf shim/start.S > "$LOG.loader" 2>&1 ||
+    { echo "BUILD FAILED: shim (see $LOG.loader)"; exit 1; }
+$TC/llvm-objcopy -O binary shim/shim.elf shim/shim.bin || exit 1
+$TC/clang --target=armv7-none-eabi $LCFLAGS $LLDFLAGS -T payload/payload.lds \
+    -o payload/payload.elf payload/start.S payload/payload.c \
+    > "$LOG.loader" 2>&1 ||
+    { echo "BUILD FAILED: payload (see $LOG.loader)"; exit 1; }
+$TC/llvm-objcopy -O binary payload/payload.elf payload/payload.bin || exit 1
+echo "loader: $(ls -l shim/shim.bin payload/payload.bin | tr '\n' ' ')"
+rm -f "$IMG" xnu-payload.bin
 python3 mkcontainer.py \
     --payload payload/payload.bin \
     --kernel "$KERNEL" \

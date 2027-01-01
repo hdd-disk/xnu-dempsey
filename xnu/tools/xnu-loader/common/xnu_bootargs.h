@@ -79,7 +79,13 @@ struct xnu_boot_args {
 #define DEMPSEY_BOOT_SHIM_PHYS	0x00008000U
 #define DEMPSEY_PAYLOAD_PHYS	0x00698000U
 #define DEMPSEY_KERNEL_PHYS	0x006A0000U
-#define DEMPSEY_KERNEL_MAX	0x00800000U
+/*
+ * The bound the Mach-O reader is given: it has to cover the whole image,
+ * which is 9.65 MiB for the debug kernel of this board. The image starts
+ * at 0x006A0000, so sixteen megabytes still end at 0x016A0000, below the
+ * scratch at 0x02000000.
+ */
+#define DEMPSEY_KERNEL_MAX	0x01000000U
 
 /*
  * Where the payload puts the device tree, the boot arguments and the

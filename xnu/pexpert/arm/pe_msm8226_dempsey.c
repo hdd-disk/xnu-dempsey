@@ -105,30 +105,36 @@ static void dempsey_early_blit(unsigned int col, unsigned int row, unsigned char
 	unsigned int y, x;
 
 	/* The 8x16 glyph is scaled to the 16x32 cell: every pixel becomes a
-	 * 2x2 block. */
+	 * 2x2 block. Write each scanline sequentially so writes to uncached
+	 * device memory coalesce cleanly instead of bouncing across rows. */
 	for (y = 0; y < 16; y++) {
 		unsigned char bits = glyph[y];
+		volatile uint32_t *next = line + DEMPSEY_FB_WIDTH;
+
 		for (x = 0; x < 8; x++) {
 			uint32_t colour = (bits & (1u << x)) ? DEMPSEY_EARLY_FG : DEMPSEY_EARLY_BG;
+
 			line[x * 2] = colour;
 			line[x * 2 + 1] = colour;
-			line[x * 2 + DEMPSEY_FB_WIDTH] = colour;
-			line[x * 2 + 1 + DEMPSEY_FB_WIDTH] = colour;
 		}
-		line += 2 * DEMPSEY_FB_WIDTH;
+		for (x = 0; x < 8; x++) {
+			uint32_t colour = (bits & (1u << x)) ? DEMPSEY_EARLY_FG : DEMPSEY_EARLY_BG;
+
+			next[x * 2] = colour;
+			next[x * 2 + 1] = colour;
+		}
+		line = next + DEMPSEY_FB_WIDTH;
 	}
 }
 
 static void dempsey_early_fill(unsigned int row, unsigned int rows)
 {
-	volatile uint32_t *fb = dempsey_panel();
-	unsigned int y, x;
+	volatile uint32_t *dst = dempsey_panel() +
+	    (vm_offset_t)row * DEMPSEY_CELL_H * DEMPSEY_FB_WIDTH;
+	size_t count = (size_t)rows * DEMPSEY_CELL_H * DEMPSEY_FB_WIDTH;
 
-	for (y = 0; y < rows * DEMPSEY_CELL_H; y++) {
-		volatile uint32_t *line = fb + (vm_offset_t)(row * DEMPSEY_CELL_H + y) * DEMPSEY_FB_WIDTH;
-		for (x = 0; x < DEMPSEY_FB_WIDTH; x++)
-			line[x] = DEMPSEY_EARLY_BG;
-	}
+	while (count--)
+		*dst++ = DEMPSEY_EARLY_BG;
 }
 
 /*
@@ -153,17 +159,30 @@ static void dempsey_paint(uint32_t colour)
 	__asm__ volatile("dsb sy" ::: "memory");
 }
 
-static void dempsey_early_scroll(void)
+/*
+ * Advance to the next text row using ring wrap instead of scrolling.
+ *
+ * The framebuffer is mapped as uncached device memory (VM_WIMG_IO). A full
+ * screen scroll reads back 3.59 MiB from uncached memory and writes 3.68 MiB
+ * on every single line of kprintf/printf output after row 39, turning boot
+ * logging into tens of seconds. Wrapping around and clearing only the row
+ * ahead keeps one blank separator line below the active line with zero
+ * framebuffer reads and ~80x less memory traffic.
+ */
+static void dempsey_early_newline(void)
 {
-	uint32_t *fb = (uint32_t *)dempsey_panel();
-	size_t offset = (size_t)DEMPSEY_CELL_H * DEMPSEY_FB_WIDTH;
-	size_t count = (size_t)(DEMPSEY_EARLY_ROWS - 1u) * offset;
+	unsigned int next_row = dempsey_early_row + 1u;
+	unsigned int clear_row;
 
-	for (size_t i = 0; i < count; ++i)
-		fb[i] = fb[i + offset];
+	if (next_row >= DEMPSEY_EARLY_ROWS)
+		next_row = 0;
+	dempsey_early_row = next_row;
+	dempsey_early_col = 0;
 
-	dempsey_early_fill(DEMPSEY_EARLY_ROWS - 1u, 1u);
-	__asm__ volatile("dsb sy" ::: "memory");
+	clear_row = next_row + 1u;
+	if (clear_row >= DEMPSEY_EARLY_ROWS)
+		clear_row = 0;
+	dempsey_early_fill(clear_row, 1u);
 }
 
 
@@ -177,22 +196,13 @@ void Dempsey_early_putc(char c)
 	if (c == '\r')
 		return;
 	if (c == '\n') {
-		dempsey_early_col = 0;
-		if (++dempsey_early_row >= DEMPSEY_EARLY_ROWS) {
-			dempsey_early_row = DEMPSEY_EARLY_ROWS - 1;
-			dempsey_early_scroll();
-		}
+		dempsey_early_newline();
 		return;
 	}
 	if (c < 0x20 || c > 0x7e)
 		return;
-	if (dempsey_early_col >= DEMPSEY_EARLY_COLS) {
-		dempsey_early_col = 0;
-		if (++dempsey_early_row >= DEMPSEY_EARLY_ROWS) {
-			dempsey_early_row = DEMPSEY_EARLY_ROWS - 1;
-			dempsey_early_scroll();
-		}
-	}
+	if (dempsey_early_col >= DEMPSEY_EARLY_COLS)
+		dempsey_early_newline();
 	dempsey_early_blit(dempsey_early_col, dempsey_early_row, (unsigned char)c);
 	dempsey_early_col++;
 }

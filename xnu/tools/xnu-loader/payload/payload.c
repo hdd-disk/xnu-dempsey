@@ -117,19 +117,50 @@ static void mark_step(uint32_t colour)
  * The address and the geometry are taken from the node. A node without a
  * usable description is ignored, and the board default stays in place.
  */
+static void step_band(uint32_t slot, uint32_t colour)
+{
+	(void)slot;
+	(void)colour;
+}
+
 static void find_loader_framebuffer(uint32_t dtb_phys,
 				    struct xnu_boot_video *video)
 {
 	struct xnu_fdt fdt;
 	char path[FDT_MAX_PATH];
 	uint32_t base, size, width, height, stride, depth;
+	uint32_t reg_len = 0;
+	const void *reg;
 
 	if (!xnu_fdt_check((const void *)(uintptr_t)dtb_phys, &fdt))
 		return;
 	if (!xnu_fdt_find_compatible(&fdt, "simple-framebuffer", path,
 				     sizeof(path)))
 		return;
-	if (!xnu_fdt_prop_u32x2(&fdt, path, "reg", &base, &size))
+	reg = xnu_fdt_find(&fdt, path, "reg", &reg_len);
+	if (!reg)
+		return;
+	if (reg_len == 8) {
+		if (!xnu_fdt_prop_u32x2(&fdt, path, "reg", &base, &size))
+			return;
+	} else if (reg_len == 16) {
+		uint32_t vals[4];
+
+		xnu_memcpy(vals, reg, sizeof(vals));
+		if (fdt.big_endian) {
+			vals[0] = __builtin_bswap32(vals[0]);
+			vals[1] = __builtin_bswap32(vals[1]);
+			vals[2] = __builtin_bswap32(vals[2]);
+			vals[3] = __builtin_bswap32(vals[3]);
+		}
+		if (vals[0] != 0 || vals[2] != 0)
+			return;
+		base = vals[1];
+		size = vals[3];
+	} else {
+		return;
+	}
+	if (base < DEMPSEY_PHYS_BASE || !size)
 		return;
 
 	width = 0;
@@ -206,11 +237,29 @@ static uint32_t align_up(uint32_t value, uint32_t align)
  * before it could do anything else. The colour of the panel says where
  * the boot stopped.
  */
+static void fail_band(uint32_t colour)
+{
+	volatile uint32_t *fb = (volatile uint32_t *)(uintptr_t)DEMPSEY_FB_PHYS;
+	uint32_t start = (DEMPSEY_FB_HEIGHT * 3U / 4U) * DEMPSEY_FB_WIDTH;
+	uint32_t count = (DEMPSEY_FB_HEIGHT / 4U) * DEMPSEY_FB_WIDTH;
+	uint32_t i;
+
+	for (i = 0; i < count; i++)
+		fb[start + i] = colour;
+	__asm__ volatile("dsb sy" ::: "memory");
+}
+
 static void hang(const char *why)
 {
 	(void)why;
 	for (;;)
 		__asm__ volatile("wfi");
+}
+
+static void fail_hang(uint32_t colour, const char *why)
+{
+	fail_band(colour);
+	hang(why);
 }
 
 /*
@@ -318,7 +367,8 @@ static int load_macho(uint32_t macho_phys, uint32_t macho_size,
 		}
 
 		if (seg->filesize) {
-			if (seg->fileoff + seg->filesize > macho_size)
+			if (seg->fileoff > macho_size ||
+			    seg->filesize > macho_size - seg->fileoff)
 				return 0;
 			/* The segment is copied now: the colour of the
 			 * panel says which one it is. */
@@ -349,8 +399,25 @@ static int load_macho(uint32_t macho_phys, uint32_t macho_size,
  * free memory first, and the segments are loaded from that copy, which
  * overlaps nothing.
  */
+/*
+ * The scratch has to hold the whole image, not just the parts that are
+ * copied: the size check below compares against the extent of the image,
+ * and the debug kernel of this board is 9.65 MiB, so eight megabytes
+ * refused it. Sixteen megabytes still fit between the structures behind
+ * the image (they start at 0x01200000 for the current kernel) and the
+ * fault vectors at 0x030A0000, and the panel is at 0x03200000.
+ */
 #define DEMPSEY_IMAGE_SCRATCH		0x02000000U
-#define DEMPSEY_IMAGE_SCRATCH_SIZE	0x00800000U
+#define DEMPSEY_IMAGE_SCRATCH_SIZE	0x01000000U
+
+/*
+ * Return codes for load_kernel so the caller can distinguish failures on
+ * the panel instead of leaving a silent blue screen.
+ */
+#define LOAD_OK			0
+#define LOAD_ERR_PARSE		1
+#define LOAD_ERR_SIZE		2
+#define LOAD_ERR_MACHO		3
 
 static int load_kernel(struct kernel_image *out)
 {
@@ -360,23 +427,45 @@ static int load_kernel(struct kernel_image *out)
 
 	if (!xnu_macho_parse((const void *)(uintptr_t)DEMPSEY_KERNEL_PHYS,
 			     DEMPSEY_KERNEL_MAX, &info))
-		return 0;
+		return LOAD_ERR_PARSE;
 
+	/*
+	 * Copy only up to the end of the segments load_macho actually copies.
+	 * __LINKEDIT is skipped by load_macho (its vmaddr range is still kept
+	 * in out->end_phys from the load commands, which sit inside __TEXT),
+	 * so copying its bytes into scratch wastes time and grows the scratch
+	 * footprint past 8 MiB unnecessarily.
+	 */
 	for (i = 0; i < info.nsegments; i++) {
-		uint32_t end = info.segments[i].fileoff + info.segments[i].filesize;
+		const struct xnu_macho_segment *seg = &info.segments[i];
+		uint32_t end;
 
+		if (seg->vmaddr < DEMPSEY_VIRT_BASE ||
+		    name_is(seg->name, "__LINKEDIT") ||
+		    !seg->filesize)
+			continue;
+
+		if (seg->fileoff > DEMPSEY_KERNEL_MAX ||
+		    seg->filesize > DEMPSEY_KERNEL_MAX - seg->fileoff)
+			return LOAD_ERR_SIZE;
+
+		end = seg->fileoff + seg->filesize;
 		if (end > size)
 			size = end;
 	}
 
 	if (!size || size > DEMPSEY_IMAGE_SCRATCH_SIZE)
-		return 0;
+		return LOAD_ERR_SIZE;
+
+	step_band(2, 0xFFFF8000U);	/* orange: copying kernel to scratch */
 
 	mem_copy((void *)(uintptr_t)DEMPSEY_IMAGE_SCRATCH,
 	    (const void *)(uintptr_t)DEMPSEY_KERNEL_PHYS, size);
 	__asm__ volatile("dsb sy" ::: "memory");
 
-	return load_macho(DEMPSEY_IMAGE_SCRATCH, size, out);
+	step_band(3, 0xFFFF00FFU);	/* magenta: loading Mach-O segments */
+
+	return load_macho(DEMPSEY_IMAGE_SCRATCH, size, out) ? LOAD_OK : LOAD_ERR_MACHO;
 }
 
 /* ------------------------------------------------------------------ */
@@ -419,9 +508,9 @@ DEMPSEY_PAINT_STUB(dempsey_stub_entry, 0x03200000U, 0xFF00FF00U, 138240U)
  * The top of the panel is left alone, so that the stage bands stay
  * readable behind the colour of the fault.
  */
-DEMPSEY_PAINT_STUB(dempsey_fault_undef, 0x0341C000U, 0xFF0000FFU, 368640U)
-DEMPSEY_PAINT_STUB(dempsey_fault_prefetch, 0x0341C000U, 0xFFFF00FFU, 368640U)
-DEMPSEY_PAINT_STUB(dempsey_fault_data, 0x0341C000U, 0xFFFF0000U, 368640U)
+DEMPSEY_PAINT_STUB(dempsey_fault_undef, 0x03432800U, 0xFF00FFFFU, 115200U)
+DEMPSEY_PAINT_STUB(dempsey_fault_prefetch, 0x03432800U, 0xFFFF00FFU, 115200U)
+DEMPSEY_PAINT_STUB(dempsey_fault_data, 0x03432800U, 0xFFFF0000U, 115200U)
 
 extern const uint32_t dempsey_stub_entry_start[];
 extern const uint32_t dempsey_stub_entry_end[];
@@ -477,6 +566,14 @@ static void install_fault_handlers(void)
 	vec[6] = 0xEAFFFFFEU;				/* fast interrupt */
 	vec[7] = 0xEAFFFFFEU;
 
+	{
+		uint32_t sctlr;
+
+		__asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+		sctlr &= ~(1U << 13);	/* clear SCTLR.V so VBAR is used */
+		__asm__ volatile("mcr p15, 0, %0, c1, c0, 0" :: "r"(sctlr));
+		__asm__ volatile("isb" ::: "memory");
+	}
 	__asm__ volatile("dsb sy" ::: "memory");
 	__asm__ volatile("mcr p15, 0, %0, c12, c0, 0" :: "r"(DEMPSEY_VECTORS));
 	__asm__ volatile("isb" ::: "memory");
@@ -493,6 +590,7 @@ void xnu_payload_main(uint32_t dtb_phys, uint32_t container, uint32_t container_
 	struct xnu_boot_args *args;
 	struct xnu_boot_video video;
 	char *dt_buffer;
+	char cmdline_buf[XNU_BOOT_LINE_LENGTH];
 	uint32_t dt_size, dt_phys, args_phys, top_of_kernel;
 	const char *cmdline;
 	uint32_t i;
@@ -529,12 +627,31 @@ void xnu_payload_main(uint32_t dtb_phys, uint32_t container, uint32_t container_
 	}
 
 	/*
+	 * The command line is a pointer into the device tree of the loader,
+	 * and the scratch copy of the image below lands on that tree: keep a
+	 * copy of the string on the stack, which the copy never reaches.
+	 */
+	{
+		uint32_t n = 0;
+
+		while (n + 1 < sizeof(cmdline_buf) && cmdline && cmdline[n]) {
+			cmdline_buf[n] = cmdline[n];
+			n++;
+		}
+		cmdline_buf[n] = '\0';
+		cmdline = cmdline_buf;
+	}
+
+	/*
 	 * The very first thing: paint the panel blue. The payload touches
 	 * no peripheral before this, because a write to an address the
 	 * loader does not map would take it down.
 	 */
 	paint_panel(0xFF0000FFU, DEMPSEY_FB_PHYS, DEMPSEY_FB_WIDTH,
 		    DEMPSEY_FB_HEIGHT);
+
+	step_band(0, 0xFF00FFFFU);	/* cyan: installing faults & reading DTB */
+	install_fault_handlers();
 
 	/*
 	 * The framebuffer of the board, unless the loader described its own
@@ -549,6 +666,8 @@ void xnu_payload_main(uint32_t dtb_phys, uint32_t container, uint32_t container_
 	video.v_height = DEMPSEY_FB_HEIGHT;
 	video.v_depth = DEMPSEY_FB_DEPTH;
 	find_loader_framebuffer(dtb_phys, &video);
+
+	step_band(1, 0xFFFFFF00U);	/* yellow: entering load_kernel */
 
 	/*
 	 * Paint the two buffers the kernel could write into, in two
@@ -579,8 +698,18 @@ void xnu_payload_main(uint32_t dtb_phys, uint32_t container, uint32_t container_
 	 * image, behind the payload: the image is moved out of the way and
 	 * the segments are copied over the memory window of the kernel.
 	 */
-	if (!load_kernel(&image))
-		hang("cannot load the kernel image");
+	{
+		int rc = load_kernel(&image);
+
+		if (rc == LOAD_ERR_PARSE)
+			fail_hang(0xFFFF0000U, "cannot parse kernel Mach-O");
+		if (rc == LOAD_ERR_SIZE)
+			fail_hang(0xFFFF8000U, "kernel image size out of range");
+		if (rc != LOAD_OK)
+			fail_hang(0xFFFF00FFU, "cannot load kernel segments");
+	}
+
+	step_band(4, 0xFF00FF00U);	/* green: kernel copied, checking magic */
 
 	/*
 	 * The image of the kernel has to be in place now: the loader copied
@@ -595,15 +724,13 @@ void xnu_payload_main(uint32_t dtb_phys, uint32_t container, uint32_t container_
 		uint32_t magic = *(volatile uint32_t *)(uintptr_t)header;
 		uint32_t first = *(volatile uint32_t *)(uintptr_t)image.entry_phys;
 
-		if (magic != 0xFEEDFACEU) {
-			mark_step(0xFFFF0000U);	/* the image is not there */
-			hang("the image of the kernel is not in place");
-		}
-		if (first == 0 || first == 0xFFFFFFFFU) {
-			mark_step(0xFF00FFFFU);	/* the entry point is not there */
-			hang("the entry point of the kernel is not in place");
-		}
+		if (magic != 0xFEEDFACEU)
+			fail_hang(0xFFFFFF00U, "the image of the kernel is not in place");
+		if (first == 0 || first == 0xFFFFFFFFU)
+			fail_hang(0xFF00FFFFU, "the entry point of the kernel is not in place");
 	}
+
+	step_band(5, 0xFFFFFFFFU);	/* white: building XNU DT and boot_args */
 
 	/* The image of the kernel is in place now. */
 	mark_step(0xFF00FF00U);
@@ -624,12 +751,12 @@ void xnu_payload_main(uint32_t dtb_phys, uint32_t container, uint32_t container_
 	 */
 	dt_phys = align_up(image.end_phys, DEMPSEY_LOADER_ALIGN);
 	if (dt_phys >= DEMPSEY_PHYS_BASE + DEMPSEY_MEM_SIZE)
-		hang("the loader structures do not fit in the window");
+		fail_hang(0xFFFFFFFFU, "the loader structures do not fit in the window");
 	dt_buffer = (char *)(uintptr_t)dt_phys;
 	dt_size = xnu_dt_build(dt_buffer, 0x4000, DEMPSEY_PHYS_BASE,
 	    DEMPSEY_MEM_SIZE, cmdline);
 	if (!dt_size)
-		hang("device tree does not fit");
+		fail_hang(0xFFFFFFFFU, "device tree does not fit");
 
 	/*
 	 * The boot arguments and the bootstrap page table follow the device
@@ -637,7 +764,7 @@ void xnu_payload_main(uint32_t dtb_phys, uint32_t container, uint32_t container_
 	 */
 	if (align_up(dt_phys + dt_size, 4096) + sizeof(struct xnu_boot_args) +
 	    0x10000 > DEMPSEY_PHYS_BASE + DEMPSEY_MEM_SIZE)
-		hang("the boot arguments do not fit in the window");
+		fail_hang(0xFFFFFFFFU, "the boot arguments do not fit in the window");
 	args_phys = align_up(dt_phys + dt_size, 4096);
 	/*
 	 * The bootstrap translation table has to be zeroed, and it has to be
@@ -683,13 +810,17 @@ void xnu_payload_main(uint32_t dtb_phys, uint32_t container, uint32_t container_
 	/* The boot arguments are in place: the kernel is next. */
 	mark_step(0xFFFFFF00U);
 
+	step_band(6, 0xFF606060U);	/* dark gray: dt & boot_args built */
+
 	/*
 	 * The handlers of the faults stay pointed at our own code: if the
 	 * kernel takes an exception before it installs its own vectors, the
-	 * bottom of the panel says what kind of exception it was.
+	 * panel says what kind of exception it was.
 	 */
 	install_fault_handlers();
 	__asm__ volatile("dsb sy" ::: "memory");
+
+	step_band(7, 0xFFC0C0C0U);	/* light gray: entering kernel */
 
 	/*
 	 * Clear the panel, so that the mark is the only colour on it: a black

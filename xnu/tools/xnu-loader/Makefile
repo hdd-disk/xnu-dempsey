@@ -17,7 +17,7 @@ PYTHON ?= python3
 
 CFLAGS := -marm -march=armv7-a -O2 -Wall -Wextra -Wno-unused-parameter \
 	  -ffreestanding -fno-builtin -fno-stack-protector -fno-pic \
-	  -fno-pie -ffunction-sections -fdata-sections
+	  -fno-pie -mno-unaligned-access -ffunction-sections -fdata-sections
 
 LDFLAGS := -nostdlib -nostartfiles -Wl,--build-id=none -Wl,-z,noexecstack
 
