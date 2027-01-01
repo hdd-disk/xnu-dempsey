@@ -332,4 +332,13 @@
 #define DEMPSEY_DSI_LANES          4U
 #define DEMPSEY_DSI_BIT_CLK_HZ     500000000U  /* 500 MHz per lane (from device tree) */
 
+/* Global Clock Controller (qcom,gcc-msm8226). */
+#define DEMPSEY_GCC_PA             0xfc400000U
+#define DEMPSEY_GCC_MAP_BYTES      0x00001000U
+
+/* HS-USB OTG controller (qcom,ci-hdrc at usb@f9a55000, GIC_SPI 134). */
+#define DEMPSEY_USB_OTG_PA         0xf9a55000U
+#define DEMPSEY_USB_OTG_MAP_BYTES  0x00001000U
+#define DEMPSEY_USB_IRQ            (32U + 134U) /* IRQ 166, level-high */
+
 #endif /* _MSM8226_DEMPSEY_H_ */

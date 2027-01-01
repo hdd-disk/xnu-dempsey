@@ -29,6 +29,7 @@
 
 #include "msm8226_dempsey.h"
 #include "msm8226_dempsey_timer.h"
+#include "msm8226_dempsey_usb.h"
 
 /* ISO 8x16 console font, linked in from osfmk/console/video_console.o. */
 extern unsigned char iso_font[];
@@ -191,6 +192,7 @@ static void dempsey_early_newline(void)
  */
 void Dempsey_early_putc(char c)
 {
+	dempsey_usb_log_putc(c);
 	if (!dempsey_early_active)
 		return;
 	if (c == '\r')
@@ -267,7 +269,7 @@ dempsey_early_fault(uint32_t kind, uint32_t lr, uint32_t spsr, uint32_t *regs)
 		}
 		dempsey_fault_hex("caller = ", (uint32_t)panic_caller);
 		for (;;)
-			;
+			dempsey_usb_poll();
 	}
 
 	__asm__ volatile("mrc p15, 0, %0, c5, c0, 0" : "=r"(dfsr));
@@ -368,7 +370,7 @@ dempsey_early_fault(uint32_t kind, uint32_t lr, uint32_t spsr, uint32_t *regs)
 	}
 
 	for (;;)
-		;
+		dempsey_usb_poll();
 }
 
 /*
@@ -965,6 +967,9 @@ void PE_init_SocSupport_stub(void)
 	 */
 	dempsey_install_console();
 	PE_early_puts("PE_init_SocSupport: console installed\n");
+
+	dempsey_usb_init();
+	PE_early_puts("PE_init_SocSupport: usb adb init\n");
 
 	/*
 	 * The generic XNU text console is not used here. It maps the

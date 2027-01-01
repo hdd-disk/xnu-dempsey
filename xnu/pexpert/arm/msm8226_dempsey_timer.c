@@ -41,6 +41,7 @@
 
 #include "msm8226_dempsey.h"
 #include "msm8226_dempsey_timer.h"
+#include "msm8226_dempsey_usb.h"
 
 extern void rtc_configure(uint64_t hz);
 extern void rtclock_intr(arm_saved_state_t *regs);
@@ -108,6 +109,7 @@ uint64_t clock_decrementer;
 #define GICD_ICENABLER   0x180U
 #define GICD_IPRIORITYR  0x400U
 #define GICD_ITARGETSR   0x800U
+#define GICD_ICFGR       0xc00U
 #define GICD_ISPENDR     0x200U
 #define GICD_SGIR        0xf00U
 
@@ -315,6 +317,26 @@ void Dempsey_interrupt_init(void)
 	gic_set_group(DEMPSEY_TIMER_IRQ_ALT, 0);
 	gic_set_priority(DEMPSEY_TIMER_IRQ_ALT, 0x80);
 
+	/* HS-USB OTG controller (GIC SPI 134, level-high, CPU0). */
+	if (DEMPSEY_USB_IRQ < lines) {
+		uint32_t treg = GICD_ITARGETSR + 4U * (DEMPSEY_USB_IRQ / 4U);
+		uint32_t tshift = (DEMPSEY_USB_IRQ % 4U) * 8U;
+		uint32_t creg = GICD_ICFGR + 4U * (DEMPSEY_USB_IRQ / 16U);
+		uint32_t cshift = (DEMPSEY_USB_IRQ % 16U) * 2U;
+		uint32_t val;
+
+		gic_set_group(DEMPSEY_USB_IRQ, 0);
+		gic_set_priority(DEMPSEY_USB_IRQ, 0x80);
+		val = gic_dist_read(treg);
+		val &= ~(0xffU << tshift);
+		val |= (0x01U << tshift);
+		gic_dist_write(treg, val);
+		val = gic_dist_read(creg);
+		val &= ~(0x3U << cshift);	/* level-sensitive */
+		gic_dist_write(creg, val);
+		gic_enable_irq(DEMPSEY_USB_IRQ);
+	}
+
 	/* Enable the CPU interface and the distributor. */
 	gic_dist_write(GICD_CTLR, GICD_CTL_ENABLE);
 	gic_cpu_write(GICC_PMR, 0xf0);
@@ -491,7 +513,10 @@ void Dempsey_handle_interrupt(void *context)
 				printf("Dempsey: first timer tick, IRQ %u\n",
 				       irq);
 			}
+			dempsey_usb_poll();
 			rtclock_intr((arm_saved_state_t *)context);
+		} else if (irq == DEMPSEY_USB_IRQ) {
+			dempsey_usb_poll();
 		} else {
 			printf("Dempsey: unexpected interrupt ID %u\n", irq);
 		}

@@ -12,6 +12,7 @@ pexpert/arm/pe_qsd8250_leo.c standard
 pexpert/arm/leo_qsd8250_timer.c standard
 pexpert/arm/pe_msm8226_dempsey.c standard
 pexpert/arm/msm8226_dempsey_timer.c standard
+pexpert/arm/msm8226_dempsey_usb.c standard
 pexpert/arm/msm8226_sdcc.c standard
 pexpert/arm/pe_omap3430.c		standard
 pexpert/arm/pe_omap3530.c		standard
