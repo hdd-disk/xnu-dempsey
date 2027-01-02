@@ -193,6 +193,13 @@ static void dempsey_early_newline(void)
 void Dempsey_early_putc(char c)
 {
 	dempsey_usb_log_putc(c);
+	/* Poll HS-USB ADB during pre-spllo boot (e.g., PE_init_iokit). */
+	if (c == '\n' && dempsey_usb_ready()) {
+		boolean_t prev = ml_set_interrupts_enabled(FALSE);
+
+		dempsey_usb_poll();
+		ml_set_interrupts_enabled(prev);
+	}
 	if (!dempsey_early_active)
 		return;
 	if (c == '\r')

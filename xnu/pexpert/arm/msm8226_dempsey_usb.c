@@ -25,6 +25,7 @@
 #include "msm8226_dempsey_usb.h"
 
 extern addr64_t kvtophys(vm_offset_t addr);
+extern void Dempsey_early_puts(const char *s);
 
 /* ------------------------------------------------------------------ */
 /* MSM8226 GCC clock/reset registers (base 0xfc400000)                 */
@@ -98,6 +99,7 @@ extern addr64_t kvtophys(vm_offset_t addr);
 #define USBSTS_SLI			(1U << 8)
 #define USBSTS_INTR_MASK		(USBSTS_UI | USBSTS_UEI | USBSTS_PCI | USBSTS_URI | USBSTS_SLI)
 
+#define PORTSC_PR			(1U << 8)
 #define PORTSC_PSPD_SHIFT		26
 #define PORTSC_PSPD_MASK		(3U << PORTSC_PSPD_SHIFT)
 #define PORTSC_PSPD_HS			2U
@@ -459,6 +461,7 @@ static void ep_prime(int dqh_idx, struct ci_dtd *dtd, uint32_t pa,
 	dcache_clean(qh, sizeof(*qh));
 
 	usb_write(USB_ENDPTPRIME, prime_bit);
+	__asm__ volatile("dsb sy" ::: "memory");
 }
 
 static void ep_stall(uint32_t ep, int is_in)
@@ -905,9 +908,12 @@ static void handle_setup(void)
 {
 	struct usb_setup s;
 	uint32_t cmd;
+	uint32_t tries;
 
 	/* Clear setup status bit before reading per ChipIdea SUTW procedure. */
 	usb_write(USB_ENDPTSETUPSTAT, 1U);
+	for (tries = 0; tries < 10000U && (usb_read(USB_ENDPTSETUPSTAT) & 1U); tries++)
+		;
 	do {
 		cmd = usb_read(USB_USBCMD);
 		usb_write(USB_USBCMD, cmd | USBCMD_SUTW);
@@ -915,18 +921,23 @@ static void handle_setup(void)
 		memcpy(&s, dqh_list[DQH_EP0_OUT].setup, sizeof(s));
 	} while (!(usb_read(USB_USBCMD) & USBCMD_SUTW));
 	usb_write(USB_USBCMD, usb_read(USB_USBCMD) & ~USBCMD_SUTW);
+	__asm__ volatile("dsb sy" ::: "memory");
 
-	/* Flush any pending EP0 transfer before answering the new SETUP. */
-	if (ep0_in_busy || ep0_out_busy) {
+	/* Flush any pending/stale EP0 transfer (hardware or software state). */
+	{
 		uint32_t mask = EP_BIT_OUT(0) | EP_BIT_IN(0);
 
-		usb_write(USB_ENDPTFLUSH, mask);
-		while (usb_read(USB_ENDPTFLUSH) & mask)
-			;
-		usb_write(USB_ENDPTCOMPLETE, mask);
-		ep0_in_busy = 0;
-		ep0_out_busy = 0;
-		ep0_in_needs_zlp = 0;
+		if (ep0_in_busy || ep0_out_busy ||
+		    ((usb_read(USB_ENDPTSTAT) | usb_read(USB_ENDPTPRIME)) & mask)) {
+			usb_write(USB_ENDPTFLUSH, mask);
+			for (tries = 0; tries < 50000U && (usb_read(USB_ENDPTFLUSH) & mask); tries++)
+				;
+			usb_write(USB_ENDPTCOMPLETE, mask);
+			ep0_in_busy = 0;
+			ep0_out_busy = 0;
+			ep0_in_needs_zlp = 0;
+			ep0_expect_status_out = 0;
+		}
 	}
 
 	if ((s.bmRequestType & USB_REQ_TYPE_MASK) != USB_REQ_TYPE_STD) {
@@ -1012,14 +1023,58 @@ static void handle_setup(void)
 /* Bus reset and interrupt polling                                     */
 /* ------------------------------------------------------------------ */
 
+static int dbg_once_poll;
+static int dbg_once_rst;
+static int dbg_once_stp;
+
+static void usb_dbg_line(const char *tag, const char *k1, uint32_t v1,
+			 const char *k2, uint32_t v2)
+{
+	static const char hex[] = "0123456789abcdef";
+	char buf[48];
+	uint32_t p = 0;
+	int i;
+
+	while (*tag && p < sizeof(buf) - 2U)
+		buf[p++] = *tag++;
+	while (*k1 && p < sizeof(buf) - 2U)
+		buf[p++] = *k1++;
+	for (i = 28; i >= 0 && p < sizeof(buf) - 2U; i -= 4)
+		buf[p++] = hex[(v1 >> i) & 0xFU];
+	if (p < sizeof(buf) - 2U)
+		buf[p++] = ' ';
+	while (*k2 && p < sizeof(buf) - 2U)
+		buf[p++] = *k2++;
+	for (i = 28; i >= 0 && p < sizeof(buf) - 2U; i -= 4)
+		buf[p++] = hex[(v2 >> i) & 0xFU];
+	buf[p++] = '\n';
+	buf[p] = '\0';
+	Dempsey_early_puts(buf);
+}
+
 static void handle_bus_reset(void)
 {
+	uint32_t tries;
+	uint32_t portsc = usb_read(USB_PORTSC);
+
 	usb_write(USB_DEVICEADDR, 0);
-	usb_write(USB_ENDPTSETUPSTAT, usb_read(USB_ENDPTSETUPSTAT));
+	/*
+	 * Do not wipe a post-reset SETUP packet (e.g., GET_DESCRIPTOR) if the
+	 * bus reset already ended before this poll ran and we were unconfigured.
+	 */
+	if ((portsc & PORTSC_PR) || usb_config != 0U)
+		usb_write(USB_ENDPTSETUPSTAT, usb_read(USB_ENDPTSETUPSTAT));
 	usb_write(USB_ENDPTCOMPLETE, usb_read(USB_ENDPTCOMPLETE));
-	usb_write(USB_ENDPTFLUSH, 0xFFFFFFFFU);
-	while (usb_read(USB_ENDPTFLUSH))
+	for (tries = 0; tries < 50000U && usb_read(USB_ENDPTPRIME); tries++)
 		;
+	usb_write(USB_ENDPTFLUSH, 0xFFFFFFFFU);
+	for (tries = 0; tries < 50000U && usb_read(USB_ENDPTFLUSH); tries++)
+		;
+	dqh_list[DQH_EP0_OUT].next = DTD_TERMINATE;
+	dqh_list[DQH_EP0_OUT].token = 0;
+	dqh_list[DQH_EP0_IN].next = DTD_TERMINATE;
+	dqh_list[DQH_EP0_IN].token = 0;
+	dcache_clean(&dqh_list[DQH_EP0_OUT], sizeof(struct ci_dqh) * 2U);
 	usb_config = 0;
 	ep0_in_busy = 0;
 	ep0_out_busy = 0;
@@ -1113,6 +1168,23 @@ void dempsey_usb_poll(void)
 	}
 
 	adb_tx_kick();
+
+	if (!dbg_once_poll) {
+		dbg_once_poll = 1;
+		usb_dbg_line("usb: p ", "sts=", sts, "otg=", usb_read(USB_OTGSC));
+	}
+	if ((sts & USBSTS_URI) && !dbg_once_rst) {
+		dbg_once_rst = 1;
+		usb_dbg_line("usb: r ", "psc=", usb_read(USB_PORTSC), "sts=", sts);
+	}
+	if ((setup_stat & 1U) && !dbg_once_stp) {
+		uint32_t s0 = 0, s1 = 0;
+
+		dbg_once_stp = 1;
+		memcpy(&s0, dqh_list[DQH_EP0_OUT].setup, 4);
+		memcpy(&s1, dqh_list[DQH_EP0_OUT].setup + 4, 4);
+		usb_dbg_line("usb: s ", "s0=", s0, "s1=", s1);
+	}
 
 	usb_in_poll = 0;
 }
@@ -1280,14 +1352,26 @@ void dempsey_usb_init(void)
 	usb_write(USB_ENDPOINTLISTADDR, usb_pa(dqh_list));
 	usb_write(USB_DEVICEADDR, 0);
 	usb_write(USB_ENDPTCTRL(0), ENDPTCTRL_RXE | ENDPTCTRL_TXE);
+	/*
+	 * Assert SESS_VLD_CTRL first so BSV=1 settles in the link/OTG core
+	 * before clearing status flags and pulling up D+ (RS=1).
+	 */
+	usb_write(USB_USBCMD, USBCMD_SESS_VLD_CTRL);
+	__asm__ volatile("dsb sy" ::: "memory");
+	for (tries = 0; tries < 100000U; tries++)
+		__asm__ volatile("nop");
+
 	usb_write(USB_USBSTS, usb_read(USB_USBSTS));
 	usb_write(USB_ENDPTSETUPSTAT, usb_read(USB_ENDPTSETUPSTAT));
 	usb_write(USB_ENDPTCOMPLETE, usb_read(USB_ENDPTCOMPLETE));
 	usb_write(USB_USBINTR, USBSTS_INTR_MASK);
 
-	/* Assert SESS_VLD_CTRL and pull up D+ (RS=1). */
+	/* Pull up D+ (RS=1) while keeping SESS_VLD_CTRL asserted. */
 	usb_write(USB_USBCMD, USBCMD_RS | USBCMD_SESS_VLD_CTRL);
 	__asm__ volatile("dsb sy" ::: "memory");
+	for (tries = 0; tries < 100000U; tries++)
+		__asm__ volatile("nop");
+	usb_dbg_line("usb: i ", "psc=", usb_read(USB_PORTSC), "otg=", usb_read(USB_OTGSC));
 
 	usb_initialized = 1;
 }

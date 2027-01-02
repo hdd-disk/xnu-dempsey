@@ -19,6 +19,11 @@
 
 extern "C" {
 #include <mach/mach_time.h>
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+#include <machine/machine_routines.h>
+int dempsey_usb_ready(void);
+void dempsey_usb_poll(void);
+#endif
 }
 
 #define BIT(n)          (1U << (n))
@@ -74,6 +79,7 @@ bool AppleMSMSDCC::init(OSDictionary *properties)
     fFaulted        = false;
     fHighCapacity   = false;
     fWriteProtected = false;
+    fWideBus        = false;
     fRCA            = 0;
     fOCR            = 0;
     fSectorCount    = 0;
@@ -163,10 +169,9 @@ void AppleMSMSDCC::teardown_mappings(void)
  */
 void AppleMSMSDCC::sd_wait_reg_write(void)
 {
-    for (unsigned spin = 0; spin < 10000; spin++) {
-        if (!(rd(SDCC_MCI_STATUS2) & 1U))
+    for (unsigned spin = 0; spin < 100000U; spin++) {
+        if (!(rd_fast(SDCC_MCI_STATUS2) & 1U))
             return;
-        msm_sdcc2_delay_us(1);
     }
 }
 
@@ -285,13 +290,13 @@ int AppleMSMSDCC::sd_cmd(uint32_t cmd, uint32_t arg, uint32_t *resp,
     return ret;
 }
 
-void AppleMSMSDCC::sd_data_setup(uint32_t len, int read)
+void AppleMSMSDCC::sd_data_setup(uint32_t len, uint32_t blksz, int read)
 {
     /* MCI_DATA_CTRL[15:4] holds the block size in bytes. For a read, DPSM is
      * armed with MCI_DATA_RX_PEND so it starts only after the read command
      * response. */
     uint32_t ctl = MCI_DATA_ENABLE |
-                   ((len << MCI_DATA_BLOCK_SIZE_SHIFT) &
+                   ((blksz << MCI_DATA_BLOCK_SIZE_SHIFT) &
                     MCI_DATA_BLOCK_SIZE_MASK);
 
     if (read) {
@@ -342,19 +347,38 @@ void AppleMSMSDCC::sd_note_failure(const char *what, uint32_t status,
           what, status, words, total, fRCA);
 }
 
-int AppleMSMSDCC::sd_read_data(uint8_t *buf, uint32_t len)
+int AppleMSMSDCC::sd_read_data(uint8_t *buf, uint32_t len, bool wait_end)
 {
+    uint32_t *wbuf = (uint32_t *)buf;
     uint32_t words = 0;
     uint32_t total = len / 4;
     uint64_t start = mach_absolute_time();
     uint64_t limit = dempsey_ms_to_ticks(2000);
+    unsigned idle = 0;
 
     for (;;) {
-        uint32_t status = rd(SDCC_MCI_STATUS);
+        uint32_t status = rd_fast(SDCC_MCI_STATUS);
 
         if (status & MCI_STATUS_DATA_ERRORS) {
             sd_note_failure("read data", status, words, total);
             return -1;
+        }
+
+        /* Burst 8 words when RX FIFO is at least half full (16-word FIFO). */
+        if ((status & MCI_STATUS_RXFIFO_HF) && (words + 8U <= total)) {
+            wbuf[words + 0] = rd_fast(SDCC_MCI_FIFO);
+            wbuf[words + 1] = rd_fast(SDCC_MCI_FIFO);
+            wbuf[words + 2] = rd_fast(SDCC_MCI_FIFO);
+            wbuf[words + 3] = rd_fast(SDCC_MCI_FIFO);
+            wbuf[words + 4] = rd_fast(SDCC_MCI_FIFO);
+            wbuf[words + 5] = rd_fast(SDCC_MCI_FIFO);
+            wbuf[words + 6] = rd_fast(SDCC_MCI_FIFO);
+            wbuf[words + 7] = rd_fast(SDCC_MCI_FIFO);
+            words += 8U;
+            idle = 0;
+            if (!wait_end && words == total)
+                return 0;
+            continue;
         }
 
         if (status & MCI_STATUS_RXDATA_AVAIL) {
@@ -362,20 +386,22 @@ int AppleMSMSDCC::sd_read_data(uint8_t *buf, uint32_t len)
                 sd_note_failure("read overrun words", status, words, total);
                 return -1;
             }
-            uint32_t word = rd(SDCC_MCI_FIFO);
-            for (unsigned i = 0; i < 4; i++)
-                buf[words * 4U + i] = (uint8_t)(word >> (8U * i));
-            words++;
+            wbuf[words++] = rd_fast(SDCC_MCI_FIFO);
+            idle = 0;
+            if (!wait_end && words == total)
+                return 0;
+            continue;
         }
 
-        if ((status & MCI_STATUS_DATA_END) && !(status & MCI_STATUS_RXDATA_AVAIL)) {
-            if (words == total && rd(SDCC_MCI_DATA_CNT) == 0)
+        if (wait_end && (status & MCI_STATUS_DATA_END) &&
+            !(status & MCI_STATUS_RXDATA_AVAIL)) {
+            if (words == total && rd_fast(SDCC_MCI_DATA_CNT) == 0)
                 return 0;
             sd_note_failure("read short", status, words, total);
             return -1;
         }
 
-        if (dempsey_expired(start, limit)) {
+        if ((++idle & 63U) == 0U && dempsey_expired(start, limit)) {
             sd_note_failure("read timeout", status, words, total);
             return -1;
         }
@@ -583,21 +609,80 @@ int AppleMSMSDCC::sd_init_card(void)
         return -1;
     }
 
-    /* One bit bus stays; raise the card clock to the default 25 MHz. */
+    /* Negotiate 4-bit bus width (CMD55 + ACMD6(2)); fall back to 1-bit on error. */
+    fWideBus = false;
+    ret = sd_cmd(55, fRCA, resp, 1, 0, 0);
+    if (ret == 0 && !(resp[0] & R1_ERROR_BITS) && (resp[0] & BIT(5))) {
+        ret = sd_cmd(6, 2U, resp, 1, 0, 0);
+        if (ret == 0 && !(resp[0] & R1_ERROR_BITS) && sd_ready() == 0) {
+            fWideBus = true;
+            wr(SDCC_MCI_CLK, MCI_CLK_ENABLE | MCI_CLK_ENA_FLOW |
+                              MCI_CLK_IN_FEEDBACK | MCI_CLK_WIDEBUS_4BIT);
+            msm_sdcc2_delay_us(100);
+        }
+    }
+
+    /* Raise card clock to 25 MHz, preserving negotiated bus width. */
+    uint32_t clk_bits = MCI_CLK_ENABLE | MCI_CLK_ENA_FLOW |
+                        MCI_CLK_IN_FEEDBACK |
+                        (fWideBus ? MCI_CLK_WIDEBUS_4BIT : MCI_CLK_WIDEBUS_1BIT);
     if (msm_sdcc2_set_clock(MSM_SDCC_FAST_FREQ) == 0) {
-        wr(SDCC_MCI_CLK, MCI_CLK_ENABLE | MCI_CLK_ENA_FLOW |
-                          MCI_CLK_IN_FEEDBACK);
+        wr(SDCC_MCI_CLK, clk_bits);
         msm_sdcc2_delay_us(1000);
         if (sd_ready()) {
             IOLog("AppleMSMSDCC: card not ready at 25 MHz\n");
             return -1;
         }
-        IOLog("AppleMSMSDCC: transfer clock 25 MHz, one bit\n");
+        /* Try switching to High-Speed (50 MHz) via CMD6; fall back to 25 MHz. */
+        if (sd_switch_high_speed() == 0 &&
+            msm_sdcc2_set_clock(50000000U) == 0) {
+            wr(SDCC_MCI_CLK, clk_bits);
+            msm_sdcc2_delay_us(1000);
+            if (sd_ready() == 0) {
+                IOLog("AppleMSMSDCC: transfer clock 50 MHz, %s\n",
+                      fWideBus ? "4-bit" : "1-bit");
+            } else {
+                (void)msm_sdcc2_set_clock(MSM_SDCC_FAST_FREQ);
+                wr(SDCC_MCI_CLK, clk_bits);
+                msm_sdcc2_delay_us(1000);
+                IOLog("AppleMSMSDCC: 50 MHz failed, transfer clock 25 MHz, %s\n",
+                      fWideBus ? "4-bit" : "1-bit");
+            }
+        } else {
+            IOLog("AppleMSMSDCC: transfer clock 25 MHz, %s\n",
+                  fWideBus ? "4-bit" : "1-bit");
+        }
     } else {
-        IOLog("AppleMSMSDCC: 25 MHz clock unavailable, staying at 400 kHz\n");
+        IOLog("AppleMSMSDCC: 25 MHz clock unavailable, staying at 400 kHz, %s\n",
+              fWideBus ? "4-bit" : "1-bit");
     }
 
     return 0;
+}
+
+int AppleMSMSDCC::sd_switch_high_speed(void)
+{
+    uint32_t resp[4];
+    uint8_t status[64] __attribute__((aligned(4)));
+    int ret;
+
+    sd_data_reset();
+    sd_data_setup(sizeof(status), sizeof(status), 1);
+
+    /* CMD6 SWITCH_FUNC: mode=1 (switch), group 1 = 1 (High-Speed 50 MHz). */
+    ret = sd_cmd(6, 0x80FFFFF1U, resp, 1, 0, 1);
+    if (ret || (resp[0] & R1_ERROR_BITS)) {
+        sd_data_reset();
+        return -1;
+    }
+
+    ret = sd_read_data(status, sizeof(status), true);
+    sd_data_reset();
+    if (ret)
+        return -1;
+
+    /* Bits [379:376] = status[16] & 0x0F reports the selected group 1 function. */
+    return ((status[16] & 0x0FU) == 1U) ? 0 : -1;
 }
 
 int AppleMSMSDCC::sd_read_sector(uint64_t sector, uint8_t *buf)
@@ -619,7 +704,7 @@ int AppleMSMSDCC::sd_read_sector(uint64_t sector, uint8_t *buf)
         return -1;
     }
 
-    sd_data_setup(512, 1);
+    sd_data_setup(512, 512, 1);
 
     ret = sd_cmd(17, arg, resp, 1, 0, 1);
     if (ret) {
@@ -632,8 +717,85 @@ int AppleMSMSDCC::sd_read_sector(uint64_t sector, uint8_t *buf)
         return -1;
     }
 
-    ret = sd_read_data(buf, 512);
+    ret = sd_read_data(buf, 512, true);
     sd_data_reset();
+    return ret;
+}
+
+int AppleMSMSDCC::sd_read_multi(uint64_t sector, uint32_t count,
+                                IOMemoryDescriptor *buffer, UInt64 dstOffset,
+                                UInt64 *sectorsDone)
+{
+    uint32_t arg = 0;
+    uint32_t resp[4];
+    uint8_t data[512] __attribute__((aligned(4)));
+    uint32_t done = 0;
+    int ret;
+
+    *sectorsDone = 0;
+    if (!count || !ios7lab_sd_command_address(sector, fHighCapacity ? 1 : 0, &arg))
+        return -1;
+
+    sd_data_reset();
+
+    uint32_t status = rd(SDCC_MCI_STATUS);
+    if (status & (MCI_STATUS_CMD_ACTIVE | MCI_STATUS_TX_ACTIVE |
+                  MCI_STATUS_RX_ACTIVE | MCI_STATUS_RXDATA_AVAIL)) {
+        sd_data_reset();
+        return -1;
+    }
+
+    sd_data_setup(count * 512U, 512U, 1);
+
+    ret = sd_cmd(18, arg, resp, 1, 0, 1);
+    if (ret || (resp[0] & R1_ERROR_BITS)) {
+        if (ret == 0)
+            sd_note_failure("cmd18 r1", resp[0], 0, 0);
+        sd_data_reset();
+        return -1;
+    }
+
+    for (done = 0; done < count; done++) {
+        bool last = (done + 1U == count);
+
+        if (sd_read_data(data, 512U, last)) {
+            ret = -1;
+            break;
+        }
+        g_dempsey_read_count++;
+        if (sector == 0 && done == 0) {
+            g_dempsey_sector0_sig =
+                ((unsigned int)data[511] << 8) | data[510];
+            g_dempsey_sector0_types =
+                ((unsigned int)data[450] << 24) |
+                ((unsigned int)data[466] << 16) |
+                ((unsigned int)data[482] << 8) |
+                (unsigned int)data[498];
+            IOLog("AppleMSMSDCC: sector0 sig=%02x%02x "
+                  "types=%02x,%02x,%02x,%02x\n",
+                  data[511], data[510], data[450], data[466],
+                  data[482], data[498]);
+        }
+        if (buffer->writeBytes((IOByteCount)(dstOffset + (UInt64)done * 512U),
+                               data, 512) != 512) {
+            ret = -2;
+            break;
+        }
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        if (dempsey_usb_ready()) {
+            boolean_t prev = ml_set_interrupts_enabled(FALSE);
+            dempsey_usb_poll();
+            ml_set_interrupts_enabled(prev);
+        }
+#endif
+    }
+
+    /* Stop open-ended multi-block read; CMD12 after CMD18 does not use PROG_ENA. */
+    if (sd_cmd(12, 0, resp, 1, 0, 0))
+        ret = ret ? ret : -1;
+    sd_data_reset();
+
+    *sectorsDone = done;
     return ret;
 }
 
@@ -653,7 +815,7 @@ int AppleMSMSDCC::sd_write_sector(uint64_t sector, const uint8_t *buf)
     if (sd_ready())
         return -1;
 
-    sd_data_setup(512, 0);
+    sd_data_setup(512, 512, 0);
 
     ret = sd_cmd(24, arg, resp, 1, 0, 1);
     if (ret) {
@@ -760,7 +922,7 @@ IOReturn AppleMSMSDCC::doAsyncReadWrite(IOMemoryDescriptor *buffer,
     IOStorageCompletion copied;
     IODirection direction;
     bool writing;
-    UInt8 data[512];
+    UInt8 data[512] __attribute__((aligned(4)));
 
     if (!buffer || !completion || !completion->action || !fInitialized)
         return kIOReturnNotReady;
@@ -789,7 +951,27 @@ IOReturn AppleMSMSDCC::doAsyncReadWrite(IOMemoryDescriptor *buffer,
         return kIOReturnNotReady;
     }
 
-    for (UInt64 index = 0; index < count; index++) {
+    UInt64 index = 0;
+    if (!writing && count > 1) {
+        while (index < count) {
+            UInt64 rem = count - index;
+            uint32_t batch = (rem > 64U) ? 64U : (uint32_t)rem;
+            UInt64 done = 0;
+            int mret = sd_read_multi(block + index, batch, buffer,
+                                     completed, &done);
+
+            index += done;
+            completed += done * 512ULL;
+            if (mret == -2) {
+                result = kIOReturnUnderrun;
+                break;
+            }
+            if (mret != 0)
+                break; /* fall back to single-sector CMD17 with retries */
+        }
+    }
+
+    for (; result == kIOReturnSuccess && index < count; index++) {
         if (writing) {
             if (buffer->readBytes((IOByteCount)completed, data, 512) != 512) {
                 result = kIOReturnUnderrun;
@@ -834,6 +1016,13 @@ IOReturn AppleMSMSDCC::doAsyncReadWrite(IOMemoryDescriptor *buffer,
             }
         }
         completed += 512;
+#if defined(BOARD_CONFIG_MSM8226_DEMPSEY)
+        if (dempsey_usb_ready()) {
+            boolean_t prev = ml_set_interrupts_enabled(FALSE);
+            dempsey_usb_poll();
+            ml_set_interrupts_enabled(prev);
+        }
+#endif
     }
 
     if (result != kIOReturnSuccess) {

@@ -38,6 +38,7 @@ class AppleMSMSDCC : public IOBlockStorageDevice
     bool     fFaulted;
     bool     fHighCapacity;
     bool     fWriteProtected;
+    bool     fWideBus;
     uint32_t fRCA;              /* already shifted: RCA << 16 */
     uint32_t fOCR;
     uint32_t fCID[4];
@@ -66,21 +67,35 @@ class AppleMSMSDCC : public IOBlockStorageDevice
         __asm__ __volatile__("dsb sy" ::: "memory");
     }
 
+    inline uint32_t rd_fast(uint32_t off) const
+    {
+        return fRegs[off / 4];
+    }
+
+    inline void wr_fast(uint32_t off, uint32_t value)
+    {
+        fRegs[off / 4] = value;
+    }
+
     bool     setup_mappings(void);
     void     teardown_mappings(void);
 
     void     sd_wait_reg_write(void);
     int      sd_cmd(uint32_t cmd, uint32_t arg, uint32_t *resp,
                     int response, int busy, int data);
-    void     sd_data_setup(uint32_t len, int read);
+    void     sd_data_setup(uint32_t len, uint32_t blksz, int read);
     void     sd_data_reset(void);
     void     sd_note_failure(const char *what, uint32_t status,
                              uint32_t words, uint32_t total);
-    int      sd_read_data(uint8_t *buf, uint32_t len);
+    int      sd_read_data(uint8_t *buf, uint32_t len, bool wait_end = true);
     int      sd_write_data(const uint8_t *buf, uint32_t len);
     int      sd_ready(void);
     int      sd_init_card(void);
+    int      sd_switch_high_speed(void);
     int      sd_read_sector(uint64_t sector, uint8_t *buf);
+    int      sd_read_multi(uint64_t sector, uint32_t count,
+                           IOMemoryDescriptor *buffer, UInt64 dstOffset,
+                           UInt64 *sectorsDone);
     int      sd_write_sector(uint64_t sector, const uint8_t *buf);
 
 public:
